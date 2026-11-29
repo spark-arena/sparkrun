@@ -585,10 +585,20 @@ class VllmRayRuntime(VllmRuntimeBase):
 
         self._print_connection_info(hosts, cluster_id, head_ip=head_ip, dashboard_port=dashboard_port, dashboard=dashboard)
 
+        # Detached dispatch returns once the serve process is started, so a
+        # wall-clock cap guards against a hung dispatch. Foreground exec *is*
+        # the serve process: it blocks for the server's life and its exit
+        # status is what a supervisor (``export systemd``'s
+        # Restart=on-failure) reacts to, so it gets no cap, and the launch's
+        # host reservation is released first rather than held for that life.
+        if not detached:
+            from sparkrun.core.coordination import release_reservations
+
+            release_reservations()
         exec_result = run_remote_script(
             ctx.head_host,
             exec_script,
-            timeout=60,
+            timeout=60 if detached else None,
             dry_run=dry_run,
             **ctx.ssh_kwargs,
         )

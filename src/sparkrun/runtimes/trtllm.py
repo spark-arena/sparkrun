@@ -786,10 +786,22 @@ class TrtllmRuntime(RuntimePlugin):
             command=mpirun_cmd,
             detach=detached,
         )
+        # A detached exec returns once mpirun is started, so a wall-clock cap
+        # guards against a hung dispatch. In the foreground mpirun *is* the
+        # server: it blocks for the server's life and its exit status is what
+        # a supervisor (``export systemd``'s Restart=on-failure) reacts to, so
+        # it gets no cap, and the launch's host reservation is released first
+        # rather than held for that life. Connection info goes out before the
+        # wait, since afterwards the server is gone.
+        if not detached:
+            from sparkrun.core.coordination import release_reservations
+
+            self._print_connection_info(hosts, cluster_id, per_node_logs=True)
+            release_reservations()
         result = run_remote_command(
             head_host,
             exec_mpirun,
-            timeout=60,
+            timeout=60 if detached else None,
             dry_run=dry_run,
             **ctx.ssh_kwargs,
         )
@@ -806,5 +818,6 @@ class TrtllmRuntime(RuntimePlugin):
             cleanup_after_failure(ctx, executor, reason="mpirun exec failed")
             return 1
 
-        self._print_connection_info(hosts, cluster_id, per_node_logs=True)
+        if detached:
+            self._print_connection_info(hosts, cluster_id, per_node_logs=True)
         return 0

@@ -21,6 +21,13 @@ first tagged release containing them, regardless of their original commit date.
 
 ### Fixed
 
+- `run --foreground` with `vllm-ray` (and `eugr-vllm`) or `trtllm` no longer kills a
+  healthy server after 60 seconds. The head's serve exec (Ray) and `mpirun` (trtllm)
+  ran under the 60s cap meant for a detached dispatch, so every foreground launch,
+  including an `export systemd` unit, died about a minute in, during weight loading,
+  and restart-looped. They now run uncapped in the foreground, as solo does since
+  #340, and release the launch's host reservation before blocking. trtllm prints its
+  connection info before the wait rather than after the server has exited.
 - InfiniBand detection now probes every active HCA and leaves `NCCL_IB_GID_INDEX` at
   `-1` when their IPv4 RoCE v2 GID indices disagree; the per-HCA index list is
   diagnostic only. Dynamic selection depends on the NCCL version and its GID-selection
