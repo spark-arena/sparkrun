@@ -222,3 +222,50 @@ def test_solo_serve_exec_caps_only_detached_dispatch(monkeypatch):
         )
 
     assert timeouts == [60, None]
+
+
+def test_solo_foreground_serve_releases_the_host_reservation(monkeypatch, tmp_path):
+    """Foreground exec blocks for the server's life (``export systemd`` units).
+
+    Holding the launch's host reservation through it meant an unclean exit
+    (power loss, OOM kill) left a dead-owner claim that refused every later
+    run on the host, including the unit's own restart. Detached dispatch
+    returns at once and keeps the claim for the rest of the launch.
+    """
+    import sparkrun.orchestration.primitives as primitives
+    from sparkrun.core.coordination import reservation_keys, reservations, reserve_resources
+    from sparkrun.orchestration.executors.docker import DockerExecutor
+    from sparkrun.orchestration.ssh import RemoteResult
+
+    options, plan, sctx = _plan(("h1",))
+    runtime_cache, platform_env_by_host = _launch_inputs(plan, sctx)
+    monkeypatch.setattr(DockerExecutor, "generate_launch_script", lambda self, **kwargs: "true")
+
+    real = primitives.run_script_on_host
+    held_during_serve = []
+
+    def _record(host, script, *, timeout=None, **kwargs):
+        if "exec" in script and "base64 -d" in script:
+            held_during_serve.append({row["resource"] for row in reservations(tmp_path)})
+            return RemoteResult(host=host, returncode=0, stdout="", stderr="")
+        return real(host, script, timeout=timeout, **kwargs)
+
+    monkeypatch.setattr(primitives, "run_script_on_host", _record)
+
+    for detached in (True, False):
+        with reserve_resources(tmp_path, reservation_keys(["h1"])):
+            plan.runtime._run_solo(
+                "h1",
+                plan.recipe.container,
+                "serve",
+                env=dict(plan.recipe.env),
+                cache_dir="/cache/hf",
+                dry_run=True,
+                detached=detached,
+                recipe=plan.recipe,
+                runtime_cache=runtime_cache,
+                platform_env=platform_env_by_host["h1"],
+            )
+        assert reservations(tmp_path) == []
+
+    assert held_during_serve == [{"host:h1"}, set()]

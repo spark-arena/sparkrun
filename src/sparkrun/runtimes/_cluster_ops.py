@@ -837,6 +837,12 @@ def exec_serve_on_container(
 
 def _attach_foreground(runtime: RuntimePlugin, ctx: ClusterContext, follow: bool) -> None:
     """Block until interrupted, optionally following logs. Stop cluster on exit."""
+    from sparkrun.core.coordination import release_reservations
+
+    # The cluster is up; what follows only watches it. Holding the launch's
+    # host reservation through the wait refused every other run on these
+    # hosts, and an unclean exit left a dead-owner claim behind for good.
+    release_reservations()
     logger.info("Foreground mode: press Ctrl+C to stop cluster.")
     try:
         if follow:

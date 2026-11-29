@@ -291,3 +291,32 @@ def test_resume_locks_the_benchmarks_recorded_hosts_not_the_default_cluster(tmp_
     # Unknown state: nothing to go on, so everything is reserved.
     operation_boundary(mutation=True)(resume)("bench_missing", sctx=SimpleNamespace(config=config))
     assert captured["keys"] == {"*"}
+
+
+def test_foreground_cluster_attach_releases_host_reservations(tmp_path: Path):
+    """``run --foreground`` on a native cluster watches it for its whole life.
+
+    The launch's host reservation must be gone while it waits (so other runs
+    and a supervisor's restart after an unclean exit are not refused), and
+    teardown on exit must still happen.
+    """
+    from types import SimpleNamespace
+
+    from sparkrun.core.coordination import reservations, reserve_resources
+    from sparkrun.runtimes._cluster_ops import _attach_foreground
+
+    events = []
+
+    class _Runtime:
+        def follow_logs(self, hosts, **kwargs):
+            events.append(("follow", {row["resource"] for row in reservations(tmp_path)}))
+            raise KeyboardInterrupt
+
+        def stop(self, hosts, **kwargs):
+            events.append(("stop", tuple(hosts)))
+
+    ctx = SimpleNamespace(hosts=["h1", "h2"], cluster_id="c1", config=None)
+    with reserve_resources(tmp_path, reservation_keys(["h1", "h2"])):
+        _attach_foreground(_Runtime(), ctx, follow=True)
+    assert events == [("follow", set()), ("stop", ("h1", "h2"))]
+    assert reservations(tmp_path) == []

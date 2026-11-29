@@ -1911,6 +1911,15 @@ class RuntimePlugin(Plugin, ABC):
         # status is the server's, which is what lets a supervisor (systemd's
         # Restart=on-failure from ``export systemd``) react to a crash.  A cap
         # there kills every healthy foreground server after 60s (rc 124).
+        if not detached:
+            from sparkrun.core.coordination import release_reservations
+
+            # The launch is done; what follows only waits on the server. The
+            # host reservation must not outlive it: held for the server's
+            # life, an unclean exit (power loss, OOM, SIGKILL) leaves a
+            # dead-owner claim that refuses every later run on the host,
+            # including the service's own restart.
+            release_reservations()
         result = run_script_on_host(
             host,
             exec_script,
