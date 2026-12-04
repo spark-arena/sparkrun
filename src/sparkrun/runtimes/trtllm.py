@@ -781,8 +781,15 @@ class TrtllmRuntime(RuntimePlugin):
             logger.info("  %s", line)
 
         # Exec mpirun on head container
+        foreground = None
+        serve_container = head_container
+        if not detached and not dry_run:
+            from sparkrun.orchestration.foreground import ForegroundInstances
+
+            foreground = ForegroundInstances.capture(executor, containers, ctx.ssh_kwargs, config=config)
+            serve_container = foreground.target(head_host, head_container)
         exec_mpirun = self._resolve_executor().exec_cmd(
-            container_name=head_container,
+            container_name=serve_container,
             command=mpirun_cmd,
             detach=detached,
         )
@@ -798,13 +805,18 @@ class TrtllmRuntime(RuntimePlugin):
 
             self._print_connection_info(hosts, cluster_id, per_node_logs=True)
             release_reservations()
-        result = run_remote_command(
-            head_host,
-            exec_mpirun,
-            timeout=60 if detached else None,
-            dry_run=dry_run,
-            **ctx.ssh_kwargs,
-        )
+        try:
+            result = run_remote_command(
+                head_host,
+                exec_mpirun,
+                timeout=60 if detached else None,
+                dry_run=dry_run,
+                **ctx.ssh_kwargs,
+            )
+        except BaseException:
+            if foreground is not None:
+                foreground.cleanup(failed=True)
+            raise
         logger.info("Step 7/7: mpirun dispatched (%.1fs)", time.monotonic() - t0)
 
         if not dry_run and not result.success:
@@ -815,9 +827,14 @@ class TrtllmRuntime(RuntimePlugin):
                 logger.error("mpirun stdout:")
                 for line in result.stdout.rstrip().splitlines():
                     logger.error("  %s", line)
-            cleanup_after_failure(ctx, executor, reason="mpirun exec failed")
+            if foreground is not None:
+                foreground.cleanup(failed=True)
+            else:
+                cleanup_after_failure(ctx, executor, reason="mpirun exec failed")
             return 1
 
+        if foreground is not None:
+            foreground.cleanup()
         if detached:
             self._print_connection_info(hosts, cluster_id, per_node_logs=True)
         return 0

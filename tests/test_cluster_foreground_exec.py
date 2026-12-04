@@ -138,3 +138,82 @@ def test_trtllm_foreground_mpirun_is_uncapped_and_unreserved(cluster_shims, monk
     )
 
     assert mpirun_calls == [(60, {"host:h1"}), (None, set())]
+
+
+@pytest.mark.parametrize("runtime_name", ["ray", "trtllm"])
+@pytest.mark.parametrize("outcome", [0, 7, "interrupt"])
+def test_foreground_cluster_pins_exec_and_cleans_original_instances(cluster_shims, monkeypatch, tmp_path, runtime_name, outcome):
+    from sparkrun.core.config import SparkrunConfig
+    from sparkrun.orchestration.executors.docker import DockerExecutor
+    from sparkrun.orchestration.ssh import RemoteResult
+    from sparkrun.runtimes.vllm_ray import VllmRayRuntime
+    from sparkrun.runtimes.trtllm import TrtllmRuntime
+
+    monkeypatch.setattr("sparkrun.orchestration.primitives.wait_for_port", lambda *a, **kw: True)
+    monkeypatch.setattr("sparkrun.orchestration.primitives.detect_host_ip", lambda *a, **kw: "10.0.0.1")
+    monkeypatch.setattr("sparkrun.orchestration.primitives.is_container_running", lambda *a, **kw: True)
+    monkeypatch.setattr("sparkrun.runtimes._cluster_ops.launch_containers_parallel", lambda *a, **kw: 0)
+    monkeypatch.setattr(TrtllmRuntime, "_build_mpirun_command", lambda *a, **kw: "MPIRUN")
+    config = SparkrunConfig(config_path=tmp_path / "config.yaml")
+    hosts = ["h1"] if runtime_name == "ray" else ["h1", "h2"]
+    identities = {host: char * 64 for host, char in zip(hosts, "ab", strict=False)}
+    events = []
+
+    def capture_or_stop(host, script, **kwargs):
+        held = {row["resource"] for row in reservations(tmp_path)}
+        assert held == reservation_keys(hosts)
+        if "docker rm" in script:
+            assert identities[host] in script and "cid" not in script
+            events.append(("cleanup", host))
+        return RemoteResult(host, 0, identities[host], "")
+
+    monkeypatch.setattr("sparkrun.orchestration.primitives.run_script_on_host", capture_or_stop)
+
+    def serve_script(self, *, container_name, **kwargs):
+        assert container_name == identities["h1"]
+        return "SERVE_EXEC"
+
+    if runtime_name == "ray":
+        monkeypatch.setattr(DockerExecutor, "generate_exec_serve_script", serve_script)
+    else:
+        real_exec = DockerExecutor.exec_cmd
+
+        def exec_cmd(self, container_name, command, **kwargs):
+            if command == "MPIRUN":
+                assert container_name == identities["h1"]
+                return "SERVE_EXEC"
+            return real_exec(self, container_name, command, **kwargs)
+
+        monkeypatch.setattr(DockerExecutor, "exec_cmd", exec_cmd)
+
+    def dispatch(host, script, *, timeout=None, **kwargs):
+        if script == "SERVE_EXEC":
+            assert timeout is None and reservations(tmp_path) == []
+            events.append(("serve", host))
+            if outcome == "interrupt":
+                raise KeyboardInterrupt
+            return RemoteResult(host, outcome, "", "")
+        return RemoteResult(host, 0, "10.0.0.1", "")
+
+    monkeypatch.setattr("sparkrun.orchestration.ssh.run_remote_script", dispatch)
+    monkeypatch.setattr("sparkrun.orchestration.ssh.run_remote_command", dispatch)
+    runtime = VllmRayRuntime() if runtime_name == "ray" else TrtllmRuntime()
+    # The shim builds ctx.config from this call and leaves its SSH options empty.
+    with reserve_resources(tmp_path, reservation_keys(hosts)):
+        kwargs = dict(
+            hosts=hosts,
+            image="img",
+            serve_command="serve",
+            cluster_id="cid",
+            env={},
+            dry_run=False,
+            detached=False,
+            config=config,
+            backends=_backends(hosts),
+        )
+        if outcome == "interrupt":
+            with pytest.raises(KeyboardInterrupt):
+                runtime._run_cluster(**kwargs)
+        else:
+            assert runtime._run_cluster(**kwargs) == (0 if outcome == 0 else 1)
+    assert events == [("serve", "h1"), *[("cleanup", host) for host in hosts]]
