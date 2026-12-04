@@ -2240,7 +2240,9 @@ def launch_inference(
 
     # Collect runtime version info from the head container (non-blocking)
     runtime_info: dict[str, str] = {}
-    if rc == 0 and not dry_run:
+    # Foreground returns after the server exits, potentially after a same-id
+    # replacement. Do not inspect it or overwrite its launch metadata here.
+    if rc == 0 and not dry_run and detached:
         try:
             head_host = host_list[0] if host_list else "localhost"
             head_container = runtime.get_head_container_name(cluster_id, is_solo=is_solo)

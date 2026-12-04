@@ -293,7 +293,7 @@ def test_resume_locks_the_benchmarks_recorded_hosts_not_the_default_cluster(tmp_
     assert captured["keys"] == {"*"}
 
 
-def test_foreground_cluster_attach_releases_host_reservations(tmp_path: Path):
+def test_foreground_cluster_attach_releases_host_reservations(tmp_path: Path, monkeypatch):
     """``run --foreground`` on a native cluster watches it for its whole life.
 
     The launch's host reservation must be gone while it waits (so other runs
@@ -304,19 +304,30 @@ def test_foreground_cluster_attach_releases_host_reservations(tmp_path: Path):
 
     from sparkrun.core.coordination import reservations, reserve_resources
     from sparkrun.runtimes._cluster_ops import _attach_foreground
+    from sparkrun.runtimes.vllm_distributed import VllmDistributedRuntime
+    from sparkrun.orchestration.executors.docker import DockerExecutor
+    from sparkrun.orchestration.ssh import RemoteResult
 
     events = []
 
-    class _Runtime:
+    class _Runtime(VllmDistributedRuntime):
+        def _resolve_executor(self):
+            return DockerExecutor()
+
         def follow_logs(self, hosts, **kwargs):
             events.append(("follow", {row["resource"] for row in reservations(tmp_path)}))
             raise KeyboardInterrupt
 
-        def stop(self, hosts, **kwargs):
-            events.append(("stop", tuple(hosts)))
+    def dispatch(host, script, **kwargs):
+        identity = ("a" if host == "h1" else "b") * 64
+        if "docker rm" in script:
+            assert identity in script and "c1_node" not in script
+            events.append(("stop", host))
+        return RemoteResult(host, 0, identity, "")
 
-    ctx = SimpleNamespace(hosts=["h1", "h2"], cluster_id="c1", config=None)
+    monkeypatch.setattr("sparkrun.orchestration.primitives.run_script_on_host", dispatch)
+    ctx = SimpleNamespace(hosts=["h1", "h2"], cluster_id="c1", config=None, ssh_kwargs={})
     with reserve_resources(tmp_path, reservation_keys(["h1", "h2"])):
         _attach_foreground(_Runtime(), ctx, follow=True)
-    assert events == [("follow", set()), ("stop", ("h1", "h2"))]
+    assert events == [("follow", set()), ("stop", "h1"), ("stop", "h2")]
     assert reservations(tmp_path) == []
