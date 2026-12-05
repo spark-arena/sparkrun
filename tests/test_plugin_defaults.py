@@ -33,6 +33,7 @@ def sync(manager, **kwargs):
     return reconcile_default_plugins(manager.config, manager=manager, **kwargs)
 
 
+@pytest.mark.parametrize("name", ["flare", "tui"])
 @pytest.mark.parametrize(
     "channel,feature_channel,status",
     [
@@ -42,7 +43,7 @@ def sync(manager, **kwargs):
         ("yolo", "stable", "planned"),
     ],
 )
-def test_shipped_flare_default_follows_release_channel(manager, monkeypatch, channel, feature_channel, status):
+def test_shipped_default_follows_release_channel(manager, monkeypatch, name, channel, feature_channel, status):
     monkeypatch.delenv("SPARKRUN_NO_EXTERNAL_PLUGINS", raising=False)
     monkeypatch.delenv("SPARKRUN_NO_DEFAULT_PLUGINS", raising=False)
     monkeypatch.setattr("sparkrun.core.plugin_inventory.list_plugins", lambda config: [])
@@ -51,34 +52,35 @@ def test_shipped_flare_default_follows_release_channel(manager, monkeypatch, cha
     manager.config.set("features.channel", feature_channel)
     manager.config.save()
     rows = sync(manager, dry_run=True)
-    row = next(row for row in rows if row["name"] == "flare")
-    assert row["source"] == "https://github.com/spark-arena/sparkrun-flare"
+    row = next(row for row in rows if row["name"] == name)
+    assert row["source"] == "https://github.com/spark-arena/sparkrun-" + name
     assert row["ref"] == "main"
     assert row["status"] == status
-    entry = next(entry for entry in default_plugins() if entry.name == "flare")
-    assert entry.trusted and entry.module == "sparkrun_flare"
+    entry = next(entry for entry in default_plugins() if entry.name == name)
+    assert entry.trusted and entry.module == "sparkrun_" + name
     assert entry.channels == ("alpha",)
     assert not manager.store.directory.exists()
     assert not manager.store.ledger.exists()
 
 
-@pytest.mark.parametrize(
-    "setting,value",
-    [
-        ("plugins.enabled", {"flare": False}),
-        ("plugins.defaults.suppressed", ["flare"]),
-        ("plugins.defaults.enabled", False),
-        ("features", {"core.external_plugins": False}),
-    ],
-)
-def test_shipped_flare_alpha_default_respects_opt_outs(manager, monkeypatch, setting, value):
+@pytest.mark.parametrize("name", ["flare", "tui"])
+@pytest.mark.parametrize("setting", ["plugins.enabled", "plugins.defaults.suppressed", "plugins.defaults.enabled", "features"])
+def test_shipped_alpha_default_respects_opt_outs(manager, monkeypatch, name, setting):
+    entry = next(entry for entry in default_plugins() if entry.name == name)
+    monkeypatch.setattr("sparkrun.core.plugin_defaults.DEFAULT_PLUGINS", (entry,))
+    value = {
+        "plugins.enabled": {name: False},
+        "plugins.defaults.suppressed": [name],
+        "plugins.defaults.enabled": False,
+        "features": {"core.external_plugins": False},
+    }[setting]
     monkeypatch.delenv("SPARKRUN_NO_EXTERNAL_PLUGINS", raising=False)
     monkeypatch.delenv("SPARKRUN_NO_DEFAULT_PLUGINS", raising=False)
-    monkeypatch.setattr(manager, "acquire", lambda *args: pytest.fail("disabled Flare default acquired"))
+    monkeypatch.setattr(manager, "acquire", lambda *args: pytest.fail("disabled default acquired"))
     manager.config.set("self_update.channel", "alpha")
     manager.config.set(setting, value)
     manager.config.save()
-    row = next(row for row in sync(manager) if row["name"] == "flare")
+    row = next(row for row in sync(manager) if row["name"] == name)
     assert row["status"] == "skipped"
     assert not manager.store.directory.exists()
     assert not manager.store.ledger.exists()

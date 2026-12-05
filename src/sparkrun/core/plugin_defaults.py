@@ -69,6 +69,13 @@ DEFAULT_PLUGINS: tuple[DefaultPlugin, ...] = (
         trusted=True,
         channels=("alpha",),
     ),
+    DefaultPlugin(
+        name="tui",
+        source="https://github.com/spark-arena/sparkrun-tui",
+        module="sparkrun_tui",
+        trusted=True,
+        channels=("alpha",),
+    ),
 )
 _INSTALL_DEFAULTS = ContextVar("install_default_plugins", default=True)
 

@@ -105,7 +105,7 @@ and lifecycle subprocesses use the same profile.
 
 Alternate profiles default to `default_plugins=()` and never inherit Sparkrun's
 catalog. `None` is reserved for the built-in Sparkrun profile, whose catalog in
-`core/plugin_defaults.py` includes Flare for the alpha release channel. This is separate from
+`core/plugin_defaults.py` includes Flare and TUI for the alpha release channel. This is separate from
 `integrations`/`required_integrations`, which select already available providers.
 
 Initialization, core updates, and `plugins update --all` install missing trusted

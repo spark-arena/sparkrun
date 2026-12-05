@@ -70,10 +70,18 @@ resources and declared license files are preserved.
 ## Default plugins
 
 An application can ship a catalog of optional external plugins to install
-automatically when missing. Sparkrun automatically installs and enables
-[Flare](https://github.com/spark-arena/sparkrun-flare) on the **alpha** release
-channel, tracking the plugin's `main` branch. Stable and beta users can install
-it explicitly with `sparkrun plugins add https://github.com/spark-arena/sparkrun-flare --enable`.
+automatically when missing. On the **alpha** release channel, Sparkrun trusts,
+automatically installs, and enables
+[Flare](https://github.com/spark-arena/sparkrun-flare) and
+[TUI](https://github.com/spark-arena/sparkrun-tui), tracking each plugin's `main`
+branch. TUI supplies the interactive `cluster monitor` interface and the `tui`
+shortcut. Stable and beta users can install either plugin explicitly:
+
+```sh
+sparkrun plugins add https://github.com/spark-arena/sparkrun-flare --enable
+sparkrun plugins add https://github.com/spark-arena/sparkrun-tui --enable
+```
+
 Application authors declare `DefaultPlugin` entries in
 `ApplicationProfile.default_plugins`; see [application profiles](APPLICATION_PROFILES.md#default-plugins).
 Each entry identifies the plugin name, module, Git source, tracking ref, and
