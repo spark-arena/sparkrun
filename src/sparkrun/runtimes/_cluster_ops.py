@@ -837,6 +837,22 @@ def exec_serve_on_container(
 
 def _attach_foreground(runtime: RuntimePlugin, ctx: ClusterContext, follow: bool) -> None:
     """Block until interrupted, optionally following logs. Stop cluster on exit."""
+    from sparkrun.core.coordination import release_reservations
+    from sparkrun.orchestration.foreground import ForegroundInstances
+
+    executor = runtime._resolve_executor()
+    head = runtime.get_head_container_name(ctx.cluster_id, is_solo=False)
+    ranked = head == executor.node_container_name(ctx.cluster_id, 0)
+    containers = [(ctx.hosts[0], head)] + [
+        (host, executor.node_container_name(ctx.cluster_id, rank) if ranked else executor.container_name(ctx.cluster_id, "worker"))
+        for rank, host in enumerate(ctx.hosts[1:], start=1)
+    ]
+    instances = ForegroundInstances.capture(executor, containers, ctx.ssh_kwargs, config=ctx.config)
+
+    # The cluster is up; what follows only watches it. Holding the launch's
+    # host reservation through the wait refused every other run on these
+    # hosts, and an unclean exit left a dead-owner claim behind for good.
+    release_reservations()
     logger.info("Foreground mode: press Ctrl+C to stop cluster.")
     try:
         if follow:
@@ -846,7 +862,7 @@ def _attach_foreground(runtime: RuntimePlugin, ctx: ClusterContext, follow: bool
     except KeyboardInterrupt:
         logger.info("\nInterrupted. Stopping cluster '%s'...", ctx.cluster_id)
     finally:
-        runtime.stop(ctx.hosts, cluster_id=ctx.cluster_id, config=ctx.config)
+        instances.cleanup()
 
 
 def run_native_cluster(

@@ -1897,8 +1897,15 @@ class RuntimePlugin(Plugin, ABC):
         else:
             logger.info("Step 3/3: Executing serve command in %s...", container_name)
         logger.debug("Serve command: %s", serve_command)
+        foreground = None
+        serve_container = container_name
+        if not detached and not dry_run:
+            from sparkrun.orchestration.foreground import ForegroundInstances
+
+            foreground = ForegroundInstances.capture(executor, [(host, container_name)], ssh_kwargs, config=config)
+            serve_container = foreground.target(host, container_name)
         exec_script = executor.generate_exec_serve_script(
-            container_name=container_name,
+            container_name=serve_container,
             serve_command=serve_command,
             env=all_env,
             detached=detached,
@@ -1911,13 +1918,29 @@ class RuntimePlugin(Plugin, ABC):
         # status is the server's, which is what lets a supervisor (systemd's
         # Restart=on-failure from ``export systemd``) react to a crash.  A cap
         # there kills every healthy foreground server after 60s (rc 124).
-        result = run_script_on_host(
-            host,
-            exec_script,
-            ssh_kwargs=ssh_kwargs,
-            timeout=60 if detached else None,
-            dry_run=dry_run,
-        )
+        if not detached:
+            from sparkrun.core.coordination import release_reservations
+
+            # The launch is done; what follows only waits on the server. The
+            # host reservation must not outlive it: held for the server's
+            # life, an unclean exit (power loss, OOM, SIGKILL) leaves a
+            # dead-owner claim that refuses every later run on the host,
+            # including the service's own restart.
+            release_reservations()
+        try:
+            result = run_script_on_host(
+                host,
+                exec_script,
+                ssh_kwargs=ssh_kwargs,
+                timeout=60 if detached else None,
+                dry_run=dry_run,
+            )
+        except BaseException:
+            if foreground is not None:
+                foreground.cleanup(failed=True)
+            raise
+        if foreground is not None:
+            foreground.cleanup(failed=not result.success)
         logger.info("Step 3/3: Serve command dispatched (%.1fs)", time.monotonic() - t0)
 
         if dry_run:
@@ -1934,15 +1957,16 @@ class RuntimePlugin(Plugin, ABC):
                     logger.error("  %s", line)
             from sparkrun.runtimes._cluster_ops import cleanup_solo_after_failure
 
-            cleanup_solo_after_failure(
-                executor,
-                host,
-                container_name,
-                ssh_kwargs,
-                dry_run=dry_run,
-                cluster_id=cluster_id,
-                reason="solo serve exec failed",
-            )
+            if foreground is None:
+                cleanup_solo_after_failure(
+                    executor,
+                    host,
+                    container_name,
+                    ssh_kwargs,
+                    dry_run=dry_run,
+                    cluster_id=cluster_id,
+                    reason="solo serve exec failed",
+                )
 
         return result.returncode
 

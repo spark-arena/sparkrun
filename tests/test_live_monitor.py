@@ -1639,10 +1639,13 @@ def test_cluster_monitor_app_launch_replaces_an_open_pane_without_the_sweep(tmp_
 
     async def _run():
         async with app.run_test(size=(110, 30)) as pilot:
-            await pilot.pause(0.05)
+            await pilot.pause()
             app._mount_log_pane("h1", "old_aa", "c1")
-            await pilot.pause(0.1)
-            app._on_recipe_launched(launched, ("h1", "c7"))
+            await pilot.pause()
+            # Deliver completion through the UI queue, as the launch worker
+            # does, after the existing pane's mount and focus events settle.
+            app.call_later(app._on_recipe_launched, launched, ("h1", "c7"))
+            await pilot.pause()
             for _ in range(20):
                 panes = list(app.query("#log-pane"))
                 if panes and panes[0].cluster_id == "sparkrun_aa_bb":

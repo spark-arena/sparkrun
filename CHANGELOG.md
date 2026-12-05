@@ -21,6 +21,17 @@ first tagged release containing them, regardless of their original commit date.
 
 ### Fixed
 
+- `run --foreground` (what `export systemd` units run) no longer holds its host
+  reservation for the server's whole life. It is released once the workload is
+  launched, as `proxy start --foreground` already does. Before, every other `run` on
+  those hosts was refused while it served, and an unclean exit (power loss, OOM kill,
+  SIGKILL) left a dead-owner claim that refused the unit's own restart with
+  `ResourceBusy` until reconciled by hand, so the service restart-looped indefinitely.
+  Covers solo and native-cluster (sglang, vllm-distributed, llama.cpp) launches.
+  Foreground exec and teardown retain the original workload instance, so a
+  same-name replacement is never executed in or removed by the old caller.
+  Cleanup reacquires host coordination; foreground completion skips stale
+  occupancy pruning and runtime metadata rewrites after the server exits.
 - InfiniBand detection now probes every active HCA and leaves `NCCL_IB_GID_INDEX` at
   `-1` when their IPv4 RoCE v2 GID indices disagree; the per-HCA index list is
   diagnostic only. Dynamic selection depends on the NCCL version and its GID-selection

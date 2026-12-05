@@ -859,12 +859,15 @@ def run(options: RunOptions, *, sctx: "SparkrunContext | None" = None, plan: Run
         launch_result=result,
     )
     run_result = _complete_run_result(run_result, plan=plan, options=options, sctx=sctx, started_at=started_at)
-    _prune_stale_job_metadata(
-        config,
-        observed_running=observed_running,
-        keep=(run_result.workload_id,),
-        sctx=sctx,
-    )
+    # A foreground wait can last days with other launches using these hosts.
+    # Its prelaunch observation no longer establishes anyone else's absence.
+    if options.detached:
+        _prune_stale_job_metadata(
+            config,
+            observed_running=observed_running,
+            keep=(run_result.workload_id,),
+            sctx=sctx,
+        )
 
     from sparkrun.telemetry import emit_run_telemetry
 

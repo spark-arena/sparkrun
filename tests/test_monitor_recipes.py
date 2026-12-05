@@ -129,8 +129,14 @@ def _open(monkeypatch, summaries, tmp_path) -> _PickerTestApp:
 
 async def _wait_for_screen(pilot, picker: RecipePickerScreen, screen_type: type, *, tries: int = 80):
     for _ in range(tries):
-        if isinstance(picker.app.screen, screen_type):
-            return picker.app.screen
+        screen = picker.app.screen
+        if isinstance(screen, screen_type):
+            # push_screen updates app.screen before descendants have finished
+            # mounting and layout. Clicking now can dismiss a Select midway
+            # through its Mount handler (or hit a button with no region yet).
+            await pilot.pause()
+            if picker.app.screen is screen and screen.is_mounted:
+                return screen
         await pilot.pause(0.05)
     raise AssertionError(f"{screen_type.__name__} never opened")
 

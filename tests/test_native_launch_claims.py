@@ -6,6 +6,7 @@ import re
 import resource
 import shlex
 import subprocess
+import sys
 import time
 
 import pytest
@@ -170,16 +171,13 @@ def test_saved_relative_destination_key_cannot_fall_back_to_default_stop(bench_e
 @pytest.mark.parametrize("stale", [False, True])
 @pytest.mark.parametrize("failure,ignore_xfsz", [("write", False), ("write", True), ("rename", False), ("temporary", False)])
 def test_pid_commit_failure_rolls_back_child_and_allows_retry(tmp_path, failure, ignore_xfsz, stale):
-    from sparkrun.core.application_profile import ApplicationProfile, select_application_profile
-
-    select_application_profile(ApplicationProfile(id="s", display_name="Test", command="s", package="s"))
-    name = "s_aaaabbbbccccdddd_eeeeffff0000_solo"
+    name = NAME
     directory = tmp_path / "pids"
     directory.mkdir()
     record = directory / (name + ".pid")
     if stale:
         record.write_text("999999999")
-        Path(str(record) + ".owner").write_text("s")
+        Path(str(record) + ".owner").write_text("sparkrun")
     executor = LocalExecutor(ExecutorConfig(pid_dir=str(directory), log_dir=str(tmp_path / "logs")))
     environment = dict(os.environ)
     if failure != "write":
@@ -194,25 +192,40 @@ def test_pid_commit_failure_rolls_back_child_and_allows_retry(tmp_path, failure,
         shim.chmod(0o700)
         environment["PATH"] = str(shim_dir) + os.pathsep + environment["PATH"]
 
-    def limit():
-        resource.setrlimit(resource.RLIMIT_FSIZE, (1, 1))
-        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-
     pid = None
     try:
         script = ("trap '' XFSZ\n" if ignore_xfsz else "") + executor.run_cmd("", "exec sleep 300", name)
+        if failure == "write":
+            # Apply the real OS limit at PID commit, after the owner and
+            # generation records are written and the child has spawned.
+            # A process-wide preexec limit fails earlier on the generation
+            # record and never exercises post-spawn rollback.
+            limit_command = shlex.join(
+                [
+                    sys.executable,
+                    "-c",
+                    "import resource, sys; pid = int(sys.argv[1]); "
+                    "resource.prlimit(pid, resource.RLIMIT_FSIZE, (1, 1)); "
+                    "resource.prlimit(pid, resource.RLIMIT_CORE, (0, 0))",
+                ]
+            )
+            entry = "_sr_local_commit_pid() {\n"
+            assert script.count(entry) == 1
+            script = script.replace(entry, entry + limit_command + ' "$BASHPID" || return $?\n')
         result = subprocess.run(
             ["bash", "-c", script],
             env=environment,
             capture_output=True,
             text=True,
             timeout=20,
-            preexec_fn=limit if failure == "write" else None,
         )
         assert result.returncode != 0 and "Launched" not in result.stdout
-        pid = int(re.search(r"Cannot persist native PID (\d+)", result.stderr)[1])
+        failed_pid = re.search(r"Cannot persist native PID (\d+)", result.stderr)
+        assert failed_pid is not None, result.stderr
+        pid = int(failed_pid[1])
         assert re.search(r"^Rolled back native launch: PID/group %d$" % pid, result.stderr, re.MULTILINE)
         assert not alive(pid)
+        assert re.fullmatch(r"[0-9a-f]{32}", Path(str(record) + ".generation").read_text())
         if failure == "write":
             assert ("File too large" if ignore_xfsz else "File size limit exceeded") in result.stderr
         assert record.read_text() == "999999999" if stale else not record.exists()
@@ -227,6 +240,35 @@ def test_pid_commit_failure_rolls_back_child_and_allows_retry(tmp_path, failure,
         assert not record.exists() and not alive(pid)
     finally:
         cleanup_group(pid)
+
+
+@pytest.mark.parametrize("stale", [False, True])
+@pytest.mark.parametrize("ignore_xfsz", [False, True])
+def test_generation_write_failure_prevents_spawn_and_preserves_claim(tmp_path, ignore_xfsz, stale):
+    executor = LocalExecutor(ExecutorConfig(pid_dir=str(tmp_path), log_dir=str(tmp_path)))
+    record = tmp_path / (NAME + ".pid")
+    generation = Path(str(record) + ".generation")
+    if stale:
+        record.write_text("999999999")
+        Path(str(record) + ".owner").write_text("sparkrun")
+        generation.write_text("f" * 32)
+    ready = tmp_path / "ready"
+
+    def limit():
+        # The owner fits; the 32-byte generation must fail before any spawn.
+        resource.setrlimit(resource.RLIMIT_FSIZE, (len("sparkrun"), len("sparkrun")))
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+    script = ("trap '' XFSZ\n" if ignore_xfsz else "") + executor.run_cmd("", "touch %s" % shlex.quote(str(ready)), NAME)
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, preexec_fn=limit, timeout=5)
+    assert result.returncode != 0 and "Launched" not in result.stdout
+    assert ("File too large" if ignore_xfsz else "File size limit exceeded") in result.stderr
+    assert "Cannot persist native PID" not in result.stderr
+    assert not ready.exists()
+    assert record.read_text() == "999999999" if stale else not record.exists()
+    assert generation.read_text() == "f" * 32 if stale else not generation.exists()
+    assert Path(str(record) + ".owner").read_text() == "sparkrun"
+    assert not list(tmp_path.glob("*.pending.*"))
 
 
 @pytest.mark.parametrize("ignore_xfsz", [False, True])
