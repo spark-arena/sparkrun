@@ -441,6 +441,50 @@ from sparkrun.application import run_cli
     assert not marker.exists()
 
 
+@pytest.mark.parametrize("installed", [False, True])
+def test_registry_refresh_can_load_plugins_without_provisioning_defaults(manager, profile_process, monkeypatch, installed):
+    from types import SimpleNamespace
+    from sparkrun.cli._self_update import update_registries_after_core
+
+    if installed:
+        assert sync(manager)[0]["status"] == "installed"
+    marker = manager.store.root.parent / "unexpected-fetch"
+    child_env = {}
+
+    def capture_refresh(args, **kwargs):
+        assert args[1:] == ["registry", "update"]
+        child_env.update(kwargs["env"])
+        return SimpleNamespace(returncode=0)
+
+    with monkeypatch.context() as patch:
+        patch.setattr("sparkrun.cli._self_update.subprocess.run", capture_refresh)
+        update_registries_after_core(manager.config.config_path, install_default_plugins=False)
+
+    profile_process(
+        f"""
+from pathlib import Path
+from sparkrun.core.plugin_manager import PluginManager
+def fail(*args):
+    Path({str(marker)!r}).write_text('fetch attempted')
+    raise AssertionError('registry refresh fetched a default')
+PluginManager.acquire = fail
+from sparkrun.core.registry import RegistryManager
+RegistryManager.update = lambda *args, **kwargs: {{}}
+RegistryManager.cleanup_deprecated = lambda *args, **kwargs: []
+RegistryManager.restore_missing_defaults = lambda *args, **kwargs: []
+from sparkrun.application import run_cli
+run_cli(args=['registry', 'update'])
+from sparkrun.application import initialize
+from sparkrun.core.plugin_inventory import list_plugins
+plugins = list_plugins(initialize().config)
+assert any(p.name == 'managedfixture' and p.loaded for p in plugins) is {installed!r}
+""",
+        SPARKRUN_NO_DEFAULT_PLUGINS=child_env["SPARKRUN_NO_DEFAULT_PLUGINS"],
+    )
+    assert not marker.exists()
+    assert manager.store.ledger.exists() is installed
+
+
 def test_update_all_installs_missing_defaults_once(catalog, manager, monkeypatch):
     from sparkrun.cli import main
 

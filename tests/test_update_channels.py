@@ -197,6 +197,7 @@ def _run(
     new_json='{"version": "9.9.9", "channel": "x", "commit": "deadbeefcafe"}',
     core_rc=0,
     uv_tool=True,
+    subprocess_calls=None,
 ):
     _isolate_config(monkeypatch, tmp_path)
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -207,6 +208,8 @@ def _run(
 
     def fake_run(cmd, **kwargs):
         calls.append(cmd)
+        if subprocess_calls is not None:
+            subprocess_calls.append((cmd, kwargs))
         if cmd[1:3] == ["tool", "list"]:
             import sys
 
@@ -403,6 +406,29 @@ def test_unverified_core_update_audits_without_repairs(monkeypatch, tmp_path, ro
 
 
 BOTH_ROUTES = [["update"], ["setup", "update"]]
+
+
+@pytest.mark.parametrize("route", BOTH_ROUTES)
+@pytest.mark.parametrize("scenario", ["optout", "failed-core", "unknown-core", "normal", "environment-optout"])
+def test_registry_refresh_honors_default_plugin_provisioning_policy(monkeypatch, tmp_path, route, scenario):
+    monkeypatch.delenv("SPARKRUN_NO_DEFAULT_PLUGINS", raising=False)
+    if scenario == "environment-optout":
+        monkeypatch.setenv("SPARKRUN_NO_DEFAULT_PLUGINS", "true")
+    subprocess_calls = []
+    result, _ = _run(
+        monkeypatch,
+        tmp_path,
+        [*route, *(["--no-update-plugins"] if scenario == "optout" else [])],
+        core_rc=1 if scenario == "failed-core" else 0,
+        new_json="not JSON" if scenario == "unknown-core" else '{"version":"9.9.9"}',
+        subprocess_calls=subprocess_calls,
+    )
+    assert result.exit_code == (1 if scenario == "failed-core" else 0), result.output
+    registry_calls = [(cmd, kwargs) for cmd, kwargs in subprocess_calls if cmd[1:3] == ["registry", "update"]]
+    assert len(registry_calls) == 1
+    env = registry_calls[0][1]["env"]
+    expected = {"normal": None, "environment-optout": "true"}.get(scenario, "1")
+    assert env.get("SPARKRUN_NO_DEFAULT_PLUGINS") == expected
 
 
 @pytest.mark.parametrize("route", BOTH_ROUTES)

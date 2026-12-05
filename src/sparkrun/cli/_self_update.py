@@ -285,17 +285,22 @@ def reconcile_plugin_updates(config_path, *, update: bool = True) -> bool:
     return changed
 
 
-def update_registries_after_core(config_path, *, executable=None) -> None:
+def update_registries_after_core(config_path, *, executable=None, install_default_plugins: bool = True) -> None:
     """Attempt registry refresh without importing plugins into the recovery command."""
     import os
     from sparkrun.core.application_profile import child_environment
 
+    env = {**os.environ, **child_environment(config_path=config_path)}
+    if not install_default_plugins:
+        # Registry commands initialize plugins; keep startup from bypassing an
+        # audit-only update while allowing installed plugins to contribute.
+        env["SPARKRUN_NO_DEFAULT_PLUGINS"] = "1"
     click.echo()
     click.echo("Updating recipe registries...")
     try:
         result = subprocess.run(
             [str(executable) if executable is not None else owning_executable(), "registry", "update"],
-            env={**os.environ, **child_environment(config_path=config_path)},
+            env=env,
             capture_output=False,
             timeout=300,
         )
@@ -377,12 +382,13 @@ def run_update(config, *, command: str, requested: str | None, update_plugins: b
     else:
         click.echo("uv not found — skipping self-upgrade.")
 
-    reconcile_plugin_updates(config.config_path, update=update_plugins and not core_update_failed and core_identity_verified)
+    allow_plugin_updates = update_plugins and not core_update_failed and core_identity_verified
+    reconcile_plugin_updates(config.config_path, update=allow_plugin_updates)
 
     # Registry refresh also needs the resulting environment and may load plugins.
     # Keep that execution out of the recovery command, including no-op updates.
     if update_registries:
-        update_registries_after_core(config.config_path)
+        update_registries_after_core(config.config_path, install_default_plugins=allow_plugin_updates)
 
     if emit_update_event is not None:
         try:
