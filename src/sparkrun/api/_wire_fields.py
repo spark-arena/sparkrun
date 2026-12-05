@@ -9,6 +9,20 @@ from dataclasses import fields as _dataclass_fields
 from sparkrun.models.cache_reports import CacheEntry, CacheLocation, CacheReport
 
 DTO_FIELDS = {
+    "sparkrun.confirmation.ConfirmationRequest": ["source", "kind", "message", "title", "details", "default", "timeout", "request_id"],
+    "sparkrun.confirmation.ConfirmationResponse": ["request_id", "accepted"],
+    "sparkrun.core.runtime_metrics.RuntimeMetric": ["name", "value", "unit", "kind", "scope", "rank", "host", "labels"],
+    "sparkrun.core.runtime_metrics.RuntimeMetricsSample": ["workload_id", "runtime", "source_id", "generation", "observed_at", "metrics"],
+    "sparkrun.core.runtime_metrics.RuntimeMetricsFrame": [
+        "state",
+        "sample",
+        "rates",
+        "last_success_at",
+        "sample_age",
+        "error_code",
+        "error_message",
+        "segment",
+    ],
     "sparkrun.api._build_models.BuildOptions": [
         "hosts",
         "overrides",

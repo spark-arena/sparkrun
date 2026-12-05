@@ -21,6 +21,10 @@ party automation, the CLI itself) depend on.  Surfaces:
 - **Functions** — ``plan``, ``run``, ``stop``, ``logs``, ``open_log_target``, ``open_exec_target``, ``status``,
   ``schedule``, ``list_jobs``, ``search_recipes``, ``benchmark``, and
   ``resume_benchmark``.
+- **Runtime metrics** — ``open_runtime_metrics_target`` and ``runtime_metrics``; see
+  ``docs/RUNTIME_METRICS_API.md``.
+- **Confirmation** — ``confirmation_scope`` / ``request_confirmation`` and
+  structured request/response models; see ``docs/CONFIRMATION_API.md``.
 - **Diagnostics** — ``collect_diagnostics`` for standalone bundles and
   ``capture_diagnostics`` for opt-in capture around shared API operations.
 - **Returned types** — :class:`ClusterStatus` (with :class:`HostOccupancy`,
@@ -161,7 +165,53 @@ from sparkrun.api._catalog import (
 
 from sparkrun.api import workloads
 
+from sparkrun.confirmation import (
+    CONFIRMATION_API_VERSION,
+    ConfirmationBroker,
+    ConfirmationHandler,
+    ConfirmationRequest,
+    ConfirmationRequired,
+    ConfirmationResponse,
+    confirmation_scope,
+    request_confirmation,
+)
+from sparkrun.core.runtime_metrics import (
+    RUNTIME_METRICS_API_VERSION,
+    RuntimeMetric,
+    RuntimeMetricRatio,
+    RuntimeMetricsContext,
+    RuntimeMetricsFrame,
+    RuntimeMetricsReadError,
+    RuntimeMetricsReader,
+    RuntimeMetricsResponse,
+    RuntimeMetricsSample,
+    RuntimeMetricsSpec,
+)
+
+from sparkrun.api._runtime_metrics import RuntimeMetricsTarget, open_runtime_metrics_target, runtime_metrics
+
 __all__ = [
+    "CONFIRMATION_API_VERSION",
+    "ConfirmationBroker",
+    "ConfirmationHandler",
+    "ConfirmationRequest",
+    "ConfirmationRequired",
+    "ConfirmationResponse",
+    "confirmation_scope",
+    "request_confirmation",
+    "RUNTIME_METRICS_API_VERSION",
+    "RuntimeMetric",
+    "RuntimeMetricRatio",
+    "RuntimeMetricsContext",
+    "RuntimeMetricsFrame",
+    "RuntimeMetricsReadError",
+    "RuntimeMetricsReader",
+    "RuntimeMetricsResponse",
+    "RuntimeMetricsSample",
+    "RuntimeMetricsSpec",
+    "RuntimeMetricsTarget",
+    "open_runtime_metrics_target",
+    "runtime_metrics",
     # Catalog payload types
     "CatalogBenchmarkContext",
     "CatalogCapacity",

@@ -8,6 +8,49 @@ from copy import deepcopy
 from sparkrun.api._wire import object_schema
 from sparkrun.models._cache_contract import CACHE_REASONS
 
+
+def _nullable_metrics(schema):
+    return {"anyOf": [schema, {"type": "null"}]}
+
+
+_RUNTIME_METRIC = object_schema(
+    {
+        "name": {"type": "string"},
+        "value": {"type": "number"},
+        "unit": {"type": "string"},
+        "kind": {"enum": ["counter", "gauge"]},
+        "scope": {"enum": ["workload", "rank", "host"]},
+        "rank": _nullable_metrics({"type": "integer"}),
+        "host": _nullable_metrics({"type": "string"}),
+        "labels": {"type": "array", "items": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 2}},
+    },
+    required=("name", "value", "unit", "kind", "scope", "rank", "host", "labels"),
+)
+_RUNTIME_METRICS_SAMPLE = object_schema(
+    {
+        "workload_id": {"type": "string"},
+        "runtime": {"type": "string"},
+        "source_id": {"type": "string"},
+        "generation": _nullable_metrics({"type": "string"}),
+        "observed_at": {"type": "number"},
+        "metrics": {"type": "array", "items": _RUNTIME_METRIC},
+    },
+    required=("workload_id", "runtime", "source_id", "generation", "observed_at", "metrics"),
+)
+RUNTIME_METRICS_FRAME_SCHEMA = object_schema(
+    {
+        "state": {"enum": ["ok", "unsupported", "unavailable", "invalid", "stopped", "cancelled"]},
+        "sample": _nullable_metrics(_RUNTIME_METRICS_SAMPLE),
+        "rates": {"type": "array", "items": _RUNTIME_METRIC},
+        "last_success_at": _nullable_metrics({"type": "number"}),
+        "sample_age": _nullable_metrics({"type": "number"}),
+        "error_code": _nullable_metrics({"type": "string"}),
+        "error_message": _nullable_metrics({"type": "string"}),
+        "segment": {"type": "integer"},
+    },
+    required=("state", "sample", "rates", "last_success_at", "sample_age", "error_code", "error_message", "segment"),
+)
+
 _REGISTRY_MUTATION_RESULT = {
     "type": "object",
     "properties": {
@@ -74,6 +117,7 @@ _DISCOVERY_ENDPOINTS = {
 }
 
 RESULT_SCHEMAS = {
+    "workloads.metrics": RUNTIME_METRICS_FRAME_SCHEMA,
     "catalog.recipes": {
         "type": "object",
         "properties": {

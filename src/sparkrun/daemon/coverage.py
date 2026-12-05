@@ -37,6 +37,9 @@ API_OPERATIONS.update(
     }
 )
 EXCLUSIONS = {
+    "open_runtime_metrics_target": "Python reader; /v1/streams/runtime-metrics exposes the same readings and histories.",
+    "confirmation_scope": "Python callback binding; daemon jobs expose pending structured confirmations and accept input responses.",
+    "request_confirmation": "Plugin-side request; daemon jobs route it through their authenticated input endpoint.",
     "capture_diagnostics": "Python context manager; workloads.run and benchmarks.run/resume accept collect_diagnostics.",
     "open_log_target": "Python reader handle; /v1/streams/logs resolves each request and accepts the same host/container filters.",
     "open_exec_target": "Hands a local terminal to a shell inside a workload; over the wire it would be remote command execution.",

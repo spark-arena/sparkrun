@@ -29,6 +29,7 @@ def nullable(schema) -> dict[str, Any]:
 # Each row is a reviewed allowlist, not reflection over api.__all__.
 # Long or potentially mutating reads run in workers until their query audit is complete.
 SPECS = [
+    ("workloads.metrics", "runtime_metrics", "job", "read", "workload_id recipe hosts cluster overrides timeout", "workload_id|recipe"),
     ("catalog.recipes", "catalog_recipes", "query", "read", "query registry runtime local_only offset limit filters", ""),
     ("catalog.recipe", "get_recipe_details", "job", "read", "reference overrides expected_revision", "reference"),
     ("catalog.registries", "list_registries", "query", "read", "", ""),

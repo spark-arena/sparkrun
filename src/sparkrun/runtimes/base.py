@@ -24,6 +24,7 @@ from sparkrun.core.log_source import (
 )
 
 if TYPE_CHECKING:
+    from sparkrun.core.runtime_metrics import RuntimeMetricsContext, RuntimeMetricsSpec
     from sparkrun.core.backend_select import BackendBundle
     from sparkrun.core.cluster_manager import ClusterDefinition
     from sparkrun.core.hardware import HostHardware
@@ -1308,6 +1309,14 @@ class RuntimePlugin(Plugin, ABC):
         currently delegate — all use native orchestration.
         """
         return False
+
+    def runtime_metrics_spec(self, context: RuntimeMetricsContext) -> RuntimeMetricsSpec | None:
+        """Optional pure HTTP/JSON metric declaration; no declaration means unsupported.
+
+        context and return types are exported through sparkrun.plugins. Runtime
+        plugins own metric semantics; the executor owns access to the source.
+        """
+        return None
 
     # --- Log following interface ---
 

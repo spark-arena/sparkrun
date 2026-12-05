@@ -25,6 +25,7 @@ from sparkrun.utils import merge_env
 from sparkrun.utils.shell import b64_encode_cmd, quote
 
 if TYPE_CHECKING:
+    from sparkrun.core.runtime_metrics import RuntimeMetricsContext, RuntimeMetricsSpec, RuntimeMetricsReader
     from sparkrun.containers.entrypoint import EntrypointProbe
     from sparkrun.core.cluster_status import ClusterStatus, TerminationInfo
     from sparkrun.core.hardware import HostHardware
@@ -592,6 +593,12 @@ class Executor(Plugin):
             NotImplementedError: The executor has no interactive exec.
         """
         raise NotImplementedError("The %s executor does not support interactive exec" % self.executor_name)
+
+    def open_runtime_metrics_reader(
+        self, context: RuntimeMetricsContext, spec: RuntimeMetricsSpec, *, cluster, ssh_kwargs
+    ) -> RuntimeMetricsReader | None:
+        """Optional closeable metrics reader. Provider executors must opt in."""
+        return None
 
     @abstractmethod
     def stop_cmd(self, container_name: str, force: bool = True) -> str:

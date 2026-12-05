@@ -948,7 +948,7 @@ def cluster_monitor(ctx, hosts, hosts_file, cluster_name, dry_run, interval, sim
                 click.echo("Textual not installed — falling back to simple mode.\n", err=True)
             else:
 
-                def run_ui(context):
+                def run_builtin_ui(context: MonitorUIContext) -> None:
                     ClusterMonitorApp(
                         context.session,
                         list(context.hosts),
@@ -957,6 +957,8 @@ def cluster_monitor(ctx, hosts, hosts_file, cluster_name, dry_run, interval, sim
                         cluster=context.cluster,
                         sctx=context.sctx,
                     ).run()
+
+                run_ui = run_builtin_ui
 
         if run_ui is not None:
             # Single source: a LiveMonitorSession combines the substrate's

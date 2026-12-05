@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:
+    from sparkrun.confirmation import ConfirmationHandler
     from scitrera_app_framework import Variables
 
     from sparkrun.core.cluster_manager import ClusterDefinition, ClusterManager
@@ -34,6 +35,7 @@ class SparkrunContext:
     progress: LaunchProgress | None = None
     events: Callable[[dict], None] | None = None
     operation: OperationState | None = None
+    confirmation_handler: ConfirmationHandler | None = field(default=None, kw_only=True, repr=False, compare=False)
     timing: Timeline | None = None
     """Optional span collector spanning more than one launch.
 

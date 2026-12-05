@@ -209,6 +209,9 @@ def create_app(binding=None, *, worker_supervisor="process", start_workers=True,
         start_timeout=durations["worker_start_timeout"],
     )
     hub = MonitorHub()
+    from sparkrun.daemon.runtime_metrics import RuntimeMetricsHub
+
+    runtime_metrics_hub = RuntimeMetricsHub()
     from sparkrun.daemon.services import Services, QueryCache
 
     services = Services(store)
@@ -267,6 +270,7 @@ def create_app(binding=None, *, worker_supervisor="process", start_workers=True,
                 stop.set()
                 await task
                 await asyncio.to_thread(hub.prune, all_sessions=True)
+                await asyncio.to_thread(runtime_metrics_hub.close)
 
     app = FastAPI(title="Sparkrun daemon", version="1", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.store, app.state.coordinator, app.state.binding = store, coordinator, binding
@@ -586,7 +590,7 @@ def create_app(binding=None, *, worker_supervisor="process", start_workers=True,
     @app.get("/v1/streams/{kind}")
     async def stream(kind: str, request: Request):
         principal(request)
-        if kind not in {"logs", "monitor"}:
+        if kind not in {"logs", "monitor", "runtime-metrics"}:
             raise LookupError("Unknown stream")
         from sparkrun.daemon.ops import fields, B, INTEGER, S
         from sparkrun.api._wire import validate, object_schema
@@ -602,7 +606,15 @@ def create_app(binding=None, *, worker_supervisor="process", start_workers=True,
             if arguments["follow"] not in {"true", "false"}:
                 raise ValueError("follow must be true or false")
             arguments["follow"] = arguments["follow"] == "true"
-        schema = fields("workload_id recipe hosts cluster scope tail" if kind == "logs" else "hosts cluster interval")
+        if kind == "logs":
+            field_names = "workload_id recipe hosts cluster scope tail"
+        elif kind == "runtime-metrics":
+            field_names = "workload_id recipe hosts cluster interval"
+        else:
+            field_names = "hosts cluster interval"
+        schema = fields(field_names)
+        if kind == "runtime-metrics" and not (arguments.get("workload_id") or arguments.get("recipe")):
+            raise ValueError("Runtime metrics require workload_id or recipe")
         if kind == "logs":
             schema["follow"] = B
             schema["scope"] = {"type": "string", "enum": ["head", "all"]}
@@ -642,6 +654,20 @@ def create_app(binding=None, *, worker_supervisor="process", start_workers=True,
                                     return
                                 yield ": heartbeat\n\n"
                                 await asyncio.sleep(1)
+                    elif kind == "runtime-metrics":
+                        resource = runtime_metrics_hub.subscribe(arguments, sctx)
+                        subscription = await run_sync(resource.__enter__, limiter=query_limit)
+                        yield sse(subscription.history_snapshot())
+                        while not stop.is_set() and not await request.is_disconnected():
+                            principal(request)
+                            event = subscription.frame()
+                            if event["frame"] is None:
+                                yield ": heartbeat\n\n"
+                            else:
+                                yield sse(event)
+                                if event["frame"]["state"] in {"unsupported", "stopped", "cancelled"}:
+                                    return
+                            await asyncio.sleep(arguments.get("interval", 2))
                     else:
                         resource = hub.subscribe(arguments, sctx)
                         subscription = await run_sync(resource.__enter__, limiter=query_limit)

@@ -21,9 +21,11 @@ class OperationState:
     cancel: threading.Event = field(default_factory=threading.Event)
     deadline: float | None = None
     hub: Any = None
+    confirmation_handler: Callable | None = field(default=None, kw_only=True, repr=False, compare=False)
     via_daemon: bool = False
     # Set at daemon admission, never from operation arguments or client labels.
     manager: str = "daemon"
+    _confirmation_lock: threading.RLock = field(default_factory=threading.RLock, kw_only=True, repr=False, compare=False)
     _feedback_lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
     _feedback_local: threading.local = field(default_factory=threading.local, repr=False, compare=False)

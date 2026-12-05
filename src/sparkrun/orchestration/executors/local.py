@@ -123,6 +123,14 @@ class LocalExecutor(Executor):
     """
 
     executor_name = "local"
+
+    def open_runtime_metrics_reader(self, context, spec, *, cluster, ssh_kwargs):
+        from sparkrun.orchestration.runtime_metrics import HostRuntimeMetricsReader
+
+        return HostRuntimeMetricsReader(
+            context, spec, kind="local", cluster=cluster, ssh_kwargs=ssh_kwargs, pid_file=self._resolve_pid_file(context.container)
+        )
+
     required_feature_flag = "executor.local"
     needs_image = False
 

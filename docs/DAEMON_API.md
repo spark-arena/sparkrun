@@ -435,3 +435,14 @@ when a bundle was created. Capture defaults to off.
 
 See [DIAGNOSTICS_API.md](DIAGNOSTICS_API.md) for Python/CLI use, the versioned NDJSON
 format, redaction, bounds, partial sections, and current collection limits.
+
+## Runtime metrics and confirmation disclosures
+
+`workloads.metrics` is a read-scoped snapshot operation.
+`/v1/streams/runtime-metrics` streams the same DTO plus bounded history with
+shared sampling and last-subscriber cleanup. See [runtime metrics](RUNTIME_METRICS_API.md).
+
+Public confirmation requests use the existing job input protocol. A pending
+prompt includes its structured `confirmation` disclosure; answer through
+`POST /v1/jobs/{job_id}/input` using its `prompt_id` and a boolean `value`.
+See [confirmation requests](CONFIRMATION_API.md) for deadline and consent rules.

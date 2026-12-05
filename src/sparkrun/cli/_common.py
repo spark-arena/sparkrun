@@ -103,6 +103,9 @@ def _get_context(ctx, config_path=None) -> "SparkrunContext":
         return sctx
 
     sctx = _initialize_application(ctx, config_path)
+    from sparkrun.cli._confirmation import confirm_request
+
+    sctx.confirmation_handler = confirm_request
 
     from sparkrun.core.progress import LaunchProgress, Verbosity
 

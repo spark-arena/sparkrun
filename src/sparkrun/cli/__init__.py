@@ -29,6 +29,7 @@ from ._proxy import proxy
 from . import _proxy_systemd as _proxy_systemd  # noqa: E402, F401  — registers `proxy systemd`
 from ._recipe import recipe, recipe_list, recipe_search, recipe_show
 from ._registry import registry, registry_update as registry_update
+from ._metrics import metrics
 from ._run import run
 from ._setup import setup
 from ._plugins import plugins
@@ -71,6 +72,10 @@ def _print_version(ctx, param, value):
 def main(ctx, verbose, quiet):
     """{app_command} — Launch inference workloads on NVIDIA DGX Spark systems."""
     ctx.ensure_object(dict)
+    from sparkrun.confirmation import confirmation_scope
+    from sparkrun.cli._confirmation import confirm_request
+
+    ctx.with_resource(confirmation_scope(confirm_request))
     if quiet:
         verbose = -1  # sentinel: WARNING+ only
     ctx.obj["verbose"] = verbose
@@ -83,6 +88,7 @@ def main(ctx, verbose, quiet):
 
 # Register command groups and commands
 main.add_command(run)
+main.add_command(metrics)
 main.add_command(build)
 main.add_command(model_cache)
 main.add_command(stop)

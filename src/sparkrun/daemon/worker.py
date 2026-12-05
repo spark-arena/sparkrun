@@ -55,6 +55,7 @@ class Worker:
             via_daemon=True,
             manager=self.job["manager"],
             secrets=self.secrets,
+            confirmation_handler=self.confirmation,
         )
 
     def redact(self, value):
@@ -122,21 +123,44 @@ class Worker:
             return {}
         raise ValueError("Unknown control action")
 
-    def prompt(self, kind, message, *, default=False, timeout=None):
+    def confirmation(self, request):
+        from sparkrun.confirmation import ConfirmationResponse
+        from sparkrun.api._wire import to_wire
+
+        accepted = self.prompt(
+            "approval",
+            request.message,
+            default=request.default,
+            timeout=min(request.timeout, self.prompt_timeout),
+            confirmation=to_wire(request),
+        )
+        return ConfirmationResponse(request.request_id, accepted)
+
+    def prompt(self, kind, message, *, default=False, timeout=None, confirmation=None):
         if len(self.answered) >= 128:
             raise ValueError("Job exceeded its input prompt limit")
-        identifier = uuid.uuid4().hex
+        identifier = confirmation["request_id"] if confirmation else uuid.uuid4().hex
         deadline = time.time() + (self.prompt_timeout if timeout is None else timeout)
         with self.condition:
             self.answer = None
             self.store.prompt(
-                self.id, {"prompt_id": identifier, "kind": kind, "message": message, "default": default, "deadline": deadline}
+                self.id,
+                {
+                    "prompt_id": identifier,
+                    "kind": kind,
+                    "message": message,
+                    "default": default,
+                    "deadline": deadline,
+                    **({"confirmation": confirmation} if confirmation else {}),
+                },
             )
             while self.answer is None:
                 self.operation.check()
                 left = deadline - time.time()
                 if left <= 0:
                     self.store.answer(self.id, identifier)
+                    if confirmation is not None:
+                        raise TimeoutError("Confirmation expired")
                     return default
                 self.condition.wait(min(left, 1))
             value = self.answer[1]

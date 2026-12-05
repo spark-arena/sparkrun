@@ -283,6 +283,11 @@ class DockerExecutor(Executor):
 
     executor_name = "docker"
 
+    def open_runtime_metrics_reader(self, context, spec, *, cluster, ssh_kwargs):
+        from sparkrun.orchestration.runtime_metrics import HostRuntimeMetricsReader
+
+        return HostRuntimeMetricsReader(context, spec, kind="docker", cluster=cluster, ssh_kwargs=ssh_kwargs)
+
     def readiness_observer(self):
         from sparkrun.core.readiness import DOCKER_HOST_OBSERVER
 

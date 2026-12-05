@@ -716,6 +716,10 @@ def save_job_metadata(
     if port is not None:
         meta["port"] = int(port)
 
+    serving_bind = _resolve_override("host", overrides, recipe.defaults)
+    if serving_bind is not None:
+        meta["serving_bind_host"] = str(serving_bind)
+
     # Persist served_model_name for proxy discovery.  The command-template
     # fallback matters here as much as in the benchmark: the proxy *routes* on
     # this name, so a recipe that hardcodes --served-model-name in command:

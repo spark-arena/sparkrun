@@ -1539,3 +1539,11 @@ Plugins can publish progress, warnings, per-host counters, and nested activities
 through the public [feedback API](FEEDBACK.md). It works for standard launch
 providers and custom execution pipelines, with the same messages in the CLI and
 structured events for library and daemon consumers.
+
+## Runtime metrics and confirmations
+
+The optional runtime metrics declaration and executor reader contracts are
+exported through `sparkrun.plugins`; see [runtime metrics](RUNTIME_METRICS_API.md).
+Plugin publisher/license prompts can use `ConfirmationRequest` and
+`request_confirmation`, with frontend responses supplied through the public
+API; see [confirmations](CONFIRMATION_API.md). Both contracts are available in the core 0.4.4 alpha development branch.

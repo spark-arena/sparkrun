@@ -98,10 +98,16 @@ def error_body(exc):
     from sparkrun.api._errors import SparkrunError
     from sparkrun.core.coordination import Conflict, ResourceBusy
 
-    known = isinstance(exc, (SparkrunError, ValueError, LookupError, TimeoutError, ResourceBusy, Conflict, ResultContractError))
+    from sparkrun.confirmation import ConfirmationRequired
+
+    known = isinstance(
+        exc, (SparkrunError, ValueError, LookupError, TimeoutError, ResourceBusy, Conflict, ResultContractError, ConfirmationRequired)
+    )
     attrs = {
         key: to_wire(getattr(exc, key)) for key in ("hosts", "required", "reasons", "reason", "available", "code") if hasattr(exc, key)
     }
+    if isinstance(exc, ConfirmationRequired):
+        attrs["request"] = to_wire(exc.request)
     return {
         "detail": str(exc) if known else "Operation failed; see daemon diagnostics",
         "error": {
