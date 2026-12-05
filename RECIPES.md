@@ -349,6 +349,9 @@ metadata:
   num_layers: 32
   num_kv_heads: 8
   head_dim: 128
+  base_model: org/original-checkpoint  # optional HF architecture reference for prepared cores
+  base_model_revision: COMMIT_SHA    # optional; independent of the served model_revision
+  max_model_len: 32768               # estimation-only context length; not passed to the runtime
   model_vram: 16.5           # GB override — skips param-based calculation
   kv_vram_per_token: 0.0001  # GB/token override — skips architecture-based calculation
   quantization: awq          # Quantization method: awq, gptq, fp8, nvfp4, mxfp4, auto-round, bitsandbytes, compressed-tensors, none
@@ -360,6 +363,19 @@ sparkrun auto-detects `model_params`, `model_dtype`, `num_layers`, `num_kv_heads
 `hf_quant_config.json` (modelopt supplement, e.g. NVIDIA NVFP4 models) are checked. When `hf_quant_config.json`
 contains `kv_cache_quant_algo`, it is used to set `kv_dtype` if not already specified. Metadata values always take
 precedence over auto-detected values.
+
+For prepared formats that omit a Transformers `config.json`, set
+`metadata.base_model` to the original HF checkpoint. Its config supplies the
+attention architecture and model context limit. `metadata.base_model_revision`
+pins that lookup independently of the prepared core's `model_revision`.
+Downloads, serving, and the public model name still use the top-level `model`.
+`metadata.max_model_len` sizes KV demand when no serving `max_model_len` is set;
+it does not change the prepared core's captured capacity.
+
+The base reference supplies architecture only. Its checkpoint sizes and
+quantization do not describe the prepared core's GPU residency. Provide
+`metadata.model_vram` or `model_params` plus `model_dtype` when those values are
+known. Otherwise weights remain unknown and the fit remains unverified.
 
 The `kv_cache_dtype` is resolved in priority order: CLI override → `metadata.kv_dtype` → HuggingFace quant config →
 `defaults.kv_cache_dtype` → `--kv-cache-dtype` parsed from the `command:` template (last resort, with a warning).

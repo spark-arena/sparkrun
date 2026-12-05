@@ -90,6 +90,10 @@ modules. IDs must use their canonical lowercase, hyphen-separated spelling.
 Sources use the managed plugin Git formats (HTTPS, SSH, or an absolute local
 `file:///` URL). Branches track updates; tags and full commits stay pinned.
 The acquired manifest must match the declared ID, module, and repository.
+An optional `channels=("alpha",)` limits automatic first-time installation to
+the named application release channels (`self_update.channel`); the default
+empty tuple allows every channel. This does not disable an existing installation
+when the user switches channels, or prevent explicit installation elsewhere.
 
 `trusted=True` is the application's explicit authorization to execute that
 source and future compatible updates. It defaults to false. This trust is
@@ -101,7 +105,7 @@ and lifecycle subprocesses use the same profile.
 
 Alternate profiles default to `default_plugins=()` and never inherit Sparkrun's
 catalog. `None` is reserved for the built-in Sparkrun profile, whose catalog in
-`core/plugin_defaults.py` is currently empty. This is separate from
+`core/plugin_defaults.py` includes Flare for the alpha release channel. This is separate from
 `integrations`/`required_integrations`, which select already available providers.
 
 Initialization, core updates, and `plugins update --all` install missing trusted

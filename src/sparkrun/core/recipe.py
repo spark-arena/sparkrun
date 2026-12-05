@@ -1788,6 +1788,26 @@ class Recipe:
             from sparkrun.models.kv import arch_fields, is_valid_kv_dtype
             from sparkrun.models.vram import parse_param_count, bytes_per_element
 
+            base = self.metadata.get("base_model")
+            if base is not None:
+                from huggingface_hub.utils import validate_repo_id
+
+                try:
+                    validate_repo_id(base)
+                except ValueError:
+                    issues.append("metadata.base_model must be a Hugging Face repository ID")
+            revision = self.metadata.get("base_model_revision")
+            if revision is not None and (not base or not isinstance(revision, str) or not revision.strip()):
+                issues.append("metadata.base_model_revision requires metadata.base_model and a nonempty revision")
+            length = self.metadata.get("max_model_len")
+            if length is not None:
+                from sparkrun.utils.data import integer_setting
+
+                try:
+                    if integer_setting(length, key="metadata.max_model_len") <= 0:
+                        raise ValueError("nonpositive context")
+                except ValueError:
+                    issues.append("metadata.max_model_len must be a positive integer")
             mp = self.metadata.get("model_params")
             if mp is not None and parse_param_count(mp) is None:
                 issues.append("metadata.model_params %r is not a valid parameter count" % mp)
@@ -1999,6 +2019,16 @@ class Recipe:
         config = self.build_config_chain(cli_overrides)
         runtime = self.runtime_plugin(runtime)
         kv_cache_memory_bytes = runtime.declared_kv_cache_memory_bytes(self, cli_overrides) if runtime is not None else None
+        base_model = self.metadata.get("base_model")
+        base_revision = self.metadata.get("base_model_revision")
+        if base_model is not None:
+            from huggingface_hub.utils import validate_repo_id
+
+            validate_repo_id(base_model)
+        if base_revision is not None and (not base_model or not isinstance(base_revision, str) or not base_revision.strip()):
+            raise ValueError("metadata.base_model_revision requires metadata.base_model and a nonempty revision")
+        architecture_model = base_model or self.model
+        architecture_revision = base_revision if base_model else self.model_revision
 
         # Start with metadata values
         from sparkrun.models.vram import normalize_dtype
@@ -2060,8 +2090,9 @@ class Recipe:
         needs_detection = needs_detection or (
             kv_vram_per_token is not None and not model_type and not any(arch_extra.values()) and not is_kv_layout(str(kv_dtype or ""))
         )
+        needs_detection = needs_detection or bool(base_model and not model_type)
         if auto_detect and self.model and needs_detection:
-            hf_config = fetch_model_config(self.model, revision=self.model_revision, cache_dir=cache_dir)
+            hf_config = fetch_model_config(architecture_model, revision=architecture_revision, cache_dir=cache_dir)
             hf_quant_config = fetch_hf_quant_config(self.model, revision=self.model_revision, cache_dir=cache_dir)
 
             # Resolve quantization from all sources (works even without hf_config for GGUF)
@@ -2069,7 +2100,9 @@ class Recipe:
             recipe_quant_default = config.get("quantization")
             effective_recipe_quant = recipe_quant_meta or (str(recipe_quant_default) if recipe_quant_default else None)
             quant_info = resolve_quantization(
-                hf_config=hf_config,
+                # A prepared core can use a different weight/cache layout from
+                # its base checkpoint. Only its own quantization is applicable.
+                hf_config=None if base_model else hf_config,
                 hf_quant_config=hf_quant_config,
                 recipe_quant=effective_recipe_quant,
                 model_id=self.model,
@@ -2080,7 +2113,7 @@ class Recipe:
 
                 # use quant_config to capture on disk storage as quantized if it exists
                 # but otherwise fall back to the model dtype
-                _storage_dtype = hf_info.get("quant_dtype") or hf_info.get("model_dtype")
+                _storage_dtype = None if base_model else (hf_info.get("quant_dtype") or hf_info.get("model_dtype"))
 
                 # Fill in missing fields (metadata takes precedence)
                 if not model_dtype:
@@ -2140,7 +2173,7 @@ class Recipe:
             and _storage_dtype != model_dtype
         )
 
-        if model_params is None and model_vram is None and auto_detect and self.model:
+        if model_params is None and model_vram is None and auto_detect and self.model and not base_model:
             total_size = fetch_safetensors_size(self.model, revision=self.model_revision, cache_dir=cache_dir)
             if total_size is not None:
                 if _is_runtime_quant:
@@ -2163,6 +2196,10 @@ class Recipe:
 
         # Get effective max_model_len and tensor_parallel from config chain
         max_model_len = config.get("max_model_len")
+        if max_model_len is None:
+            max_model_len = self.metadata.get("max_model_len")
+            if max_model_len is not None and integer_setting(max_model_len, key="metadata.max_model_len") <= 0:
+                raise ValueError("metadata.max_model_len must be a positive integer")
         if max_model_len is not None:
             if str(max_model_len).lower() == "auto":
                 max_model_len = None

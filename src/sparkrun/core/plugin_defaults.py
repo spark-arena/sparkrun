@@ -28,6 +28,9 @@ class DefaultPlugin:
     module: str
     ref: str = "main"
     trusted: bool = False
+    # Empty means all application release channels. This scopes first-time
+    # provisioning; existing installations retain their normal loading policy.
+    channels: tuple[str, ...] = ()
 
     def __post_init__(self):
         from sparkrun.core.plugin_identity import normalize_plugin_id
@@ -48,10 +51,25 @@ class DefaultPlugin:
             raise ValueError("Invalid default plugin Git ref: %r" % self.ref)
         if type(self.trusted) is not bool:
             raise TypeError("Default plugin trusted must be a boolean")
+        if not isinstance(self.channels, (tuple, list)) or any(
+            not isinstance(channel, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", channel) for channel in self.channels
+        ):
+            raise ValueError("Default plugin channels must be a sequence of canonical release channel names")
+        if len(set(self.channels)) != len(self.channels):
+            raise ValueError("Duplicate default plugin channel")
+        object.__setattr__(self, "channels", tuple(self.channels))
 
 
 # Adding an entry is an explicit release policy decision, including its trust.
-DEFAULT_PLUGINS: tuple[DefaultPlugin, ...] = ()
+DEFAULT_PLUGINS: tuple[DefaultPlugin, ...] = (
+    DefaultPlugin(
+        name="flare",
+        source="https://github.com/spark-arena/sparkrun-flare",
+        module="sparkrun_flare",
+        trusted=True,
+        channels=("alpha",),
+    ),
+)
 _INSTALL_DEFAULTS = ContextVar("install_default_plugins", default=True)
 
 
@@ -104,6 +122,8 @@ def default_skip_reason(entry: DefaultPlugin, config) -> str | None:
         return "default plugin installation disabled"
     if entry.name in suppressed_defaults(config):
         return "removed by user"
+    if entry.channels and config.self_update_channel not in entry.channels:
+        return "not a default on the %s channel" % config.self_update_channel
     state = plugin_state(entry.name, config, source=PluginSource.DEFAULT_MANAGED)
     if not state.enabled:
         return state.reason

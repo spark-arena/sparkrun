@@ -33,6 +33,106 @@ def sync(manager, **kwargs):
     return reconcile_default_plugins(manager.config, manager=manager, **kwargs)
 
 
+@pytest.mark.parametrize(
+    "channel,feature_channel,status",
+    [
+        ("stable", "alpha", "skipped"),
+        ("beta", "alpha", "skipped"),
+        ("alpha", "stable", "planned"),
+        ("yolo", "stable", "planned"),
+    ],
+)
+def test_shipped_flare_default_follows_release_channel(manager, monkeypatch, channel, feature_channel, status):
+    monkeypatch.delenv("SPARKRUN_NO_EXTERNAL_PLUGINS", raising=False)
+    monkeypatch.delenv("SPARKRUN_NO_DEFAULT_PLUGINS", raising=False)
+    monkeypatch.setattr("sparkrun.core.plugin_inventory.list_plugins", lambda config: [])
+    monkeypatch.setattr(manager, "acquire", lambda *args: pytest.fail("preview acquired a plugin"))
+    manager.config.set("self_update.channel", channel)
+    manager.config.set("features.channel", feature_channel)
+    manager.config.save()
+    rows = sync(manager, dry_run=True)
+    row = next(row for row in rows if row["name"] == "flare")
+    assert row["source"] == "https://github.com/spark-arena/sparkrun-flare"
+    assert row["ref"] == "main"
+    assert row["status"] == status
+    entry = next(entry for entry in default_plugins() if entry.name == "flare")
+    assert entry.trusted and entry.module == "sparkrun_flare"
+    assert entry.channels == ("alpha",)
+    assert not manager.store.directory.exists()
+    assert not manager.store.ledger.exists()
+
+
+@pytest.mark.parametrize(
+    "setting,value",
+    [
+        ("plugins.enabled", {"flare": False}),
+        ("plugins.defaults.suppressed", ["flare"]),
+        ("plugins.defaults.enabled", False),
+        ("features", {"core.external_plugins": False}),
+    ],
+)
+def test_shipped_flare_alpha_default_respects_opt_outs(manager, monkeypatch, setting, value):
+    monkeypatch.delenv("SPARKRUN_NO_EXTERNAL_PLUGINS", raising=False)
+    monkeypatch.delenv("SPARKRUN_NO_DEFAULT_PLUGINS", raising=False)
+    monkeypatch.setattr(manager, "acquire", lambda *args: pytest.fail("disabled Flare default acquired"))
+    manager.config.set("self_update.channel", "alpha")
+    manager.config.set(setting, value)
+    manager.config.save()
+    row = next(row for row in sync(manager) if row["name"] == "flare")
+    assert row["status"] == "skipped"
+    assert not manager.store.directory.exists()
+    assert not manager.store.ledger.exists()
+
+
+def test_channel_scoped_default_installs_enabled_and_survives_channel_switch(catalog, manager, monkeypatch):
+    monkeypatch.setattr("sparkrun.core.plugin_defaults.DEFAULT_PLUGINS", (replace(catalog, channels=("alpha",)),))
+    manager.config.set("self_update.channel", "alpha")
+    manager.config.save()
+    assert sync(manager)[0]["status"] == "installed"
+    from sparkrun.core.managed_plugins import managed_enabled
+
+    config = SparkrunConfig(manager.config.config_path)
+    assert managed_enabled(state(manager), config)
+    assert config.get("plugins.enabled", {}) == {}
+    config.set("self_update.channel", "stable")
+    config.save()
+    assert sync(manager)[0]["status"] == "present"
+    assert managed_enabled(state(manager), SparkrunConfig(config.config_path))
+
+
+def test_channel_switch_during_default_acquisition_prevents_install(catalog, manager, monkeypatch):
+    monkeypatch.setattr("sparkrun.core.plugin_defaults.DEFAULT_PLUGINS", (replace(catalog, channels=("alpha",)),))
+    manager.config.set("self_update.channel", "alpha")
+    manager.config.save()
+    acquire = manager.acquire
+
+    @contextmanager
+    def switch_during_fetch(*args):
+        with acquire(*args) as candidate:
+            manager.config.set("self_update.channel", "stable")
+            manager.config.save()
+            yield candidate
+
+    monkeypatch.setattr(manager, "acquire", switch_during_fetch)
+    row = sync(manager)[0]
+    assert row["status"] == "skipped"
+    assert "stable channel" in row["reason"]
+    assert not manager.store.ledger.exists()
+
+
+@pytest.mark.parametrize("channels", ["alpha", None, ["Alpha"], [True], ["alpha", "alpha"]])
+def test_invalid_default_channels_are_rejected(catalog, channels):
+    with pytest.raises(ValueError):
+        replace(catalog, channels=channels)
+
+
+def test_default_channels_are_frozen(catalog):
+    channels = ["alpha"]
+    entry = replace(catalog, channels=channels)
+    channels.clear()
+    assert entry.channels == ("alpha",)
+
+
 def test_profile_catalog_is_frozen_and_does_not_inherit_sparkrun(catalog):
     profile = ApplicationProfile("example", "Example", "example", "example")
     assert default_plugins(profile) == ()

@@ -70,11 +70,17 @@ resources and declared license files are preserved.
 ## Default plugins
 
 An application can ship a catalog of optional external plugins to install
-automatically when missing. **Sparkrun's built-in catalog is currently empty.**
+automatically when missing. Sparkrun automatically installs and enables
+[Flare](https://github.com/spark-arena/sparkrun-flare) on the **alpha** release
+channel, tracking the plugin's `main` branch. Stable and beta users can install
+it explicitly with `sparkrun plugins add https://github.com/spark-arena/sparkrun-flare --enable`.
 Application authors declare `DefaultPlugin` entries in
 `ApplicationProfile.default_plugins`; see [application profiles](APPLICATION_PROFILES.md#default-plugins).
 Each entry identifies the plugin name, module, Git source, tracking ref, and
-whether the application trusts that source. Untrusted entries require explicit
+whether the application trusts that source, and optional release channels for
+automatic installation. Channel selection follows `self_update.channel`,
+independently of `features.channel`. Switching channels does not uninstall or
+disable an existing plugin. Untrusted entries require explicit
 installation with `plugins add`; declaring a name alone never grants trust.
 
 Normal application initialization installs missing trusted defaults before
