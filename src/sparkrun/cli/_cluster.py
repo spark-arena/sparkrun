@@ -873,7 +873,8 @@ def cluster_monitor(ctx, hosts, hosts_file, cluster_name, dry_run, interval, sim
     """Live-monitor CPU, RAM, and GPU metrics across cluster hosts.
 
     Streams host_monitor.sh on each host via SSH and displays a refreshing
-    table with key metrics.  By default launches an interactive Textual TUI;
+    table with key metrics. By default launches the enabled plugin's monitor
+    UI, or the built-in Textual TUI when no plugin supplies one;
     pass --simple for plain-text output, or --json for newline-delimited JSON
     suitable for piping into external automation.  In the TUI, select a node
     with Enter to view and stream workload logs; press d to dump logs.  Press
@@ -934,11 +935,30 @@ def cluster_monitor(ctx, hosts, hosts_file, cluster_name, dry_run, interval, sim
             pass
         return
 
-    # Try the Textual TUI unless --simple was requested.
+    # Plugins supply only the interactive UI. Core retains target resolution,
+    # session ownership, and the plain-text/JSON modes.
     if not simple:
-        try:
-            from sparkrun.cli._monitor_tui import ClusterMonitorApp
+        from sparkrun.core.monitor_ui import MonitorUIContext, registered_monitor_ui
 
+        run_ui = registered_monitor_ui()
+        if run_ui is None:
+            try:
+                from sparkrun.cli._monitor_tui import ClusterMonitorApp
+            except ImportError:
+                click.echo("Textual not installed — falling back to simple mode.\n", err=True)
+            else:
+
+                def run_ui(context):
+                    ClusterMonitorApp(
+                        context.session,
+                        list(context.hosts),
+                        interval=context.interval,
+                        cache_dir=context.cache_dir,
+                        cluster=context.cluster,
+                        sctx=context.sctx,
+                    ).run()
+
+        if run_ui is not None:
             # Single source: a LiveMonitorSession combines the substrate's
             # telemetry stream with a background api.status occupancy poll, so
             # the TUI shows local/provider workloads (not just docker).
@@ -951,20 +971,19 @@ def cluster_monitor(ctx, hosts, hosts_file, cluster_name, dry_run, interval, sim
                 sctx=_get_context(ctx),
             )
             try:
-                app = ClusterMonitorApp(
-                    session,
-                    host_list,
-                    interval=interval,
-                    cache_dir=str(config.cache_dir),
-                    cluster=hctx.cluster_name,
-                    sctx=_get_context(ctx),
+                run_ui(
+                    MonitorUIContext(
+                        session=session,
+                        hosts=tuple(host_list),
+                        interval=interval,
+                        cache_dir=str(config.cache_dir),
+                        cluster=hctx.cluster_name,
+                        sctx=_get_context(ctx),
+                    )
                 )
-                app.run()
             finally:
                 session.close()
             return
-        except ImportError:
-            click.echo("Textual not installed — falling back to simple mode.\n", err=True)
 
     # ---- simple plain-text fallback ----
     # Also flows from api.live_monitor (telemetry + occupancy), so the Jobs

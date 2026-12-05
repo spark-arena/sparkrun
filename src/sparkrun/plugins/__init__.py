@@ -75,6 +75,7 @@ from sparkrun.core.model_distribution import (
     ModelTransferResult,
     register_model_distribution_provider,
 )
+from sparkrun.core.monitor_ui import MonitorUIContext, register_monitor_ui
 from sparkrun.core.plugin_identity import application_daemon_registration
 from sparkrun.core.recipe_formats import RecipeFormat, register_recipe_format
 from sparkrun.core.recipe_items import FunctionalRecipeItemHandler, RecipeItemHandler, register_recipe_item
@@ -206,6 +207,7 @@ __all__ = [
     "ModelPullRequest",
     "ModelTarget",
     "ModelTransferResult",
+    "MonitorUIContext",
     "NcclBackend",
     "NoCollectiveBackend",
     "PLUGIN_LIFECYCLE_API_VERSION",
@@ -249,6 +251,7 @@ __all__ = [
     "register_image_distribution_provider",
     "register_kv_strategy",
     "register_model_distribution_provider",
+    "register_monitor_ui",
     "register_platform",
     "register_plugin_daemon_op",
     "register_plugin_daemon_route",

@@ -876,6 +876,49 @@ clones or hardware probes. Directory, bundled, and installed loaders roll back
 supported registry mutations from a failed import or registration hook. Arbitrary
 plugin I/O is outside this contract. The rollback adapter targets the project's pinned SAF version.
 
+### Interactive cluster monitor
+
+An enabled plugin can supply the interactive `sparkrun cluster monitor` UI
+using `register_monitor_ui`. Core still resolves hosts, cluster, sampling
+interval, and backend and opens one `LiveMonitorSession`. The callback receives
+a `MonitorUIContext` and runs until the user exits. Core closes the session on
+return or failure. `--simple`, `--json`, and `--dry-run` keep their core behavior
+and never invoke the plugin UI. With no registered provider, core uses its
+built-in Textual UI and falls back to plain text if Textual is unavailable.
+
+```python
+from sparkrun.plugins import MonitorUIContext, register_monitor_ui
+
+
+def run_monitor(context: MonitorUIContext) -> None:
+    from .app import ClusterMonitorApp
+
+    ClusterMonitorApp(
+        context.session,
+        list(context.hosts),
+        interval=context.interval,
+        cache_dir=context.cache_dir,
+        cluster=context.cluster,
+        sctx=context.sctx,
+    ).run()
+
+
+def register(v):
+    register_monitor_ui(run_monitor)
+```
+
+Keep UI imports inside the callback so plugin registration stays console-free.
+Use the supplied session rather than opening another one. Callback errors
+propagate after session cleanup; they do not silently switch to another UI.
+Only one plugin may supply the interactive monitor. Re-registering an equal
+callback is a no-op; a different callback raises `PluginConflictError`.
+Failed plugin loading rolls back its registration. This hook does not replace
+Click commands: registering a command with an existing built-in name still
+leaves the built-in command in place. A plugin can separately expose a shortcut
+such as `sparkrun tui` through `register_cli_command`.
+
+### Registration and compatibility
+
 Discovery is deterministic. Repeated registration of the same provider is
 idempotent (see [Registration conflicts](#registration-conflicts)). Distinct
 integration IDs/providers or concrete runtime, builder,
