@@ -9,6 +9,7 @@ env each launch path actually hands its executor.
 from __future__ import annotations
 
 from types import SimpleNamespace
+import pytest
 
 import sparkrun.api as api
 from sparkrun.core.cluster_manager import ClusterDefinition
@@ -222,3 +223,103 @@ def test_solo_serve_exec_caps_only_detached_dispatch(monkeypatch):
         )
 
     assert timeouts == [60, None]
+
+
+def test_solo_foreground_serve_releases_the_host_reservation(monkeypatch, tmp_path):
+    """Foreground exec blocks for the server's life (``export systemd`` units).
+
+    Holding the launch's host reservation through it meant an unclean exit
+    (power loss, OOM kill) left a dead-owner claim that refused every later
+    run on the host, including the unit's own restart. Detached dispatch
+    returns at once and keeps the claim for the rest of the launch.
+    """
+    import sparkrun.orchestration.primitives as primitives
+    from sparkrun.core.coordination import reservation_keys, reservations, reserve_resources
+    from sparkrun.orchestration.executors.docker import DockerExecutor
+    from sparkrun.orchestration.ssh import RemoteResult
+
+    options, plan, sctx = _plan(("h1",))
+    runtime_cache, platform_env_by_host = _launch_inputs(plan, sctx)
+    monkeypatch.setattr(DockerExecutor, "generate_launch_script", lambda self, **kwargs: "true")
+
+    real = primitives.run_script_on_host
+    held_during_serve = []
+
+    def _record(host, script, *, timeout=None, **kwargs):
+        if "exec" in script and "base64 -d" in script:
+            held_during_serve.append({row["resource"] for row in reservations(tmp_path)})
+            return RemoteResult(host=host, returncode=0, stdout="", stderr="")
+        return real(host, script, timeout=timeout, **kwargs)
+
+    monkeypatch.setattr(primitives, "run_script_on_host", _record)
+
+    for detached in (True, False):
+        with reserve_resources(tmp_path, reservation_keys(["h1"])):
+            plan.runtime._run_solo(
+                "h1",
+                plan.recipe.container,
+                "serve",
+                env=dict(plan.recipe.env),
+                cache_dir="/cache/hf",
+                dry_run=True,
+                detached=detached,
+                recipe=plan.recipe,
+                runtime_cache=runtime_cache,
+                platform_env=platform_env_by_host["h1"],
+            )
+        assert reservations(tmp_path) == []
+
+    assert held_during_serve == [{"host:h1"}, set()]
+
+
+@pytest.mark.parametrize("outcome", [0, 7, "interrupt"])
+def test_solo_foreground_pins_exec_and_cleanup_to_original_instance(monkeypatch, tmp_path, outcome):
+    from sparkrun.core.config import SparkrunConfig
+    from sparkrun.core.coordination import reservation_keys, reservations, reserve_resources
+    from sparkrun.orchestration.executors.docker import DockerExecutor
+    from sparkrun.orchestration.ssh import RemoteResult
+
+    _, plan, sctx = _plan(("h1",))
+    cache, platform = _launch_inputs(plan, sctx)
+    config = SparkrunConfig(config_path=tmp_path / "config.yaml")
+    monkeypatch.setattr(DockerExecutor, "generate_launch_script", lambda self, **kwargs: "LAUNCH")
+    monkeypatch.setattr(plan.runtime, "_pre_serve", lambda *a, **kw: None)
+    calls = []
+    identity = "a" * 64
+
+    def dispatch(host, script, **kwargs):
+        held = {row["resource"] for row in reservations(tmp_path)}
+        if "docker inspect --format '{{.Id}}'" in script:
+            assert held == {"host:h1"}
+            return RemoteResult(host, 0, identity, "")
+        if "base64 -d" in script:
+            assert identity in script and "sparkrun0_solo" not in script
+            assert held == set()
+            calls.append("serve")
+            if outcome == "interrupt":
+                raise KeyboardInterrupt
+            return RemoteResult(host, outcome, "", "")
+        if "docker rm" in script:
+            assert identity in script and "sparkrun0_solo" not in script
+            assert held == {"host:h1"}
+            calls.append("cleanup")
+        return RemoteResult(host, 0, "", "")
+
+    monkeypatch.setattr("sparkrun.orchestration.primitives.run_script_on_host", dispatch)
+    with reserve_resources(tmp_path, reservation_keys(["h1"])):
+        kwargs = dict(
+            env={},
+            cache_dir="/cache/hf",
+            config=config,
+            detached=False,
+            recipe=plan.recipe,
+            runtime_cache=cache,
+            platform_env=platform["h1"],
+            comm_env=ClusterCommEnv.empty(),
+        )
+        if outcome == "interrupt":
+            with pytest.raises(KeyboardInterrupt):
+                plan.runtime._run_solo("h1", "img", "serve", **kwargs)
+        else:
+            assert plan.runtime._run_solo("h1", "img", "serve", **kwargs) == outcome
+    assert calls == ["serve", "cleanup"]

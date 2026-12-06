@@ -605,6 +605,18 @@ class Executor(Plugin):
         """Generate a container stop/remove command string."""
         ...
 
+    def capture_instance_cmd(self, container_name: str) -> str:
+        """Capture an opaque instance identity for replacement-safe foreground cleanup."""
+        raise NotImplementedError("The %s executor does not support foreground instance capture" % self.executor_name)
+
+    def stop_instance_cmd(self, container_name: str, identity: str) -> str:
+        """Stop only the captured instance, leaving a same-name replacement alone."""
+        raise NotImplementedError("The %s executor does not support foreground instance cleanup" % self.executor_name)
+
+    def instance_exec_target(self, container_name: str, identity: str) -> str:
+        """Return an exec target that cannot resolve to a replacement instance."""
+        raise NotImplementedError("The %s executor does not support foreground exec" % self.executor_name)
+
     @abstractmethod
     def logs_cmd(
         self,

@@ -652,6 +652,19 @@ class DockerExecutor(Executor):
             return "%s && { docker rm -f %s 2>/dev/null || true; }" % (docker_owner_guard(container_name, allow_missing=True), quoted)
         return "%s && { docker stop %s 2>/dev/null || true; }" % (docker_owner_guard(container_name, allow_missing=True), quoted)
 
+    def capture_instance_cmd(self, container_name: str) -> str:
+        return "%s && docker inspect --format '{{.Id}}' %s" % (docker_owner_guard(container_name), quote(container_name))
+
+    def instance_exec_target(self, container_name: str, identity: str) -> str:
+        if not re.fullmatch(r"[0-9a-f]{64}", identity):
+            raise ValueError("Invalid Docker instance ID for %s" % container_name)
+        return identity
+
+    def stop_instance_cmd(self, container_name: str, identity: str) -> str:
+        # The full ID remains tied to the old container after name reuse. A
+        # missing ID is harmless; never retry this command against the name.
+        return self.stop_cmd(self.instance_exec_target(container_name, identity))
+
     def logs_cmd(
         self,
         container_name: str,

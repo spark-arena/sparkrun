@@ -27,6 +27,7 @@ from sparkrun.core.application_profile import remote_cache_path, get_application
 from sparkrun.core.ownership import OWNER_LABEL, owns_resource, assert_resource_namespace
 
 import logging
+import uuid
 import posixpath
 import re
 import time
@@ -324,6 +325,7 @@ class LocalExecutor(Executor):
             "%(prelude)s"
             "_sr_local_write_record %(owner)s %(pid)s.owner || exit 1\n"
             "%(allocation_commit)s"
+            "_sr_local_write_record %(generation)s %(pid)s.generation || exit 1\n"
             "set +m\n"
             "setsid bash -c %(b64_cmd)s >>%(log)s 2>&1 </dev/null 9>&- &\n"
             "_pid=$!\n"
@@ -342,6 +344,7 @@ class LocalExecutor(Executor):
             "pid": pid_file,
             "name": quote(container_name),
             "owner": quote(get_application_profile().id),
+            "generation": quote(uuid.uuid4().hex),
             "allocation_commit": (
                 "_sr_local_write_record %s %s.allocations || exit 1\n" % (quote(allocation_record), pid_file)
                 if allocation_record and allocations
@@ -442,7 +445,23 @@ class LocalExecutor(Executor):
         """Stop a verified workload group; retain records on an unknown outcome."""
         return self._stop_command(container_name)
 
-    def _stop_command(self, container_name: str, *, report_removed=False) -> str:
+    def capture_instance_cmd(self, container_name: str) -> str:
+        assert_resource_namespace(container_name)
+        pid_file = _shell_path(self._resolve_pid_file(container_name))
+        return "(\n%s\n%s\n_sr_local_state %s || exit $?\n%s\ncat -- %s.generation\n)" % (
+            _state_helpers(),
+            self._pid_lock(pid_file),
+            pid_file,
+            self._owner_guard(container_name),
+            pid_file,
+        )
+
+    def stop_instance_cmd(self, container_name: str, identity: str) -> str:
+        if not re.fullmatch(r"[0-9a-f]{32}", identity):
+            raise ValueError("Invalid native workload generation")
+        return self._stop_command(container_name, generation=identity)
+
+    def _stop_command(self, container_name: str, *, report_removed=False, generation=None) -> str:
         assert_resource_namespace(container_name)
         pid_file = _shell_path(self._resolve_pid_file(container_name))
         return (
@@ -451,8 +470,9 @@ class LocalExecutor(Executor):
             "%(lock)s\n"
             "_sr_local_state %(pid)s || exit $?\n"
             "%(guard)s\n"
+            "%(generation_guard)s"
             '_sr_local_stop "$_sr_pid" %(name)s || exit $?\n'
-            "rm -f -- %(pid)s %(pid)s.owner %(pid)s.allocations || exit 1\n"
+            "rm -f -- %(pid)s %(pid)s.owner %(pid)s.allocations %(pid)s.generation || exit 1\n"
             "%(report)s\n"
             ") || exit $?"
         ) % {
@@ -461,6 +481,13 @@ class LocalExecutor(Executor):
             "name": quote(container_name),
             "guard": self._owner_guard(container_name),
             "lock": self._pid_lock(pid_file),
+            "generation_guard": (
+                '[ "$_sr_pid_present" -eq 0 ] && [ "$_sr_owner_present" -eq 0 ] && exit 0\n'
+                '_sr_generation=$(cat -- %s.generation 2>/dev/null) || exit 1\n[ "$_sr_generation" = %s ] || exit 0\n'
+                % (pid_file, quote(generation))
+                if generation is not None
+                else ""
+            ),
             "report": 'printf "%s\\n" "$_sr_was_running"' if report_removed else "",
         }
 
