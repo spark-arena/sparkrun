@@ -575,8 +575,15 @@ class VllmRayRuntime(VllmRuntimeBase):
                 ctx.head_host,
                 head_container,
             )
+        foreground = None
+        serve_container = head_container
+        if not detached and not dry_run:
+            from sparkrun.orchestration.foreground import ForegroundInstances
+
+            foreground = ForegroundInstances.capture(executor, all_containers, ctx.ssh_kwargs, config=config)
+            serve_container = foreground.target(ctx.head_host, head_container)
         exec_script = executor.generate_exec_serve_script(
-            container_name=head_container,
+            container_name=serve_container,
             serve_command=serve_command,
             env=ctx.env_for_host(ctx.head_host),
             detached=detached,
@@ -585,13 +592,28 @@ class VllmRayRuntime(VllmRuntimeBase):
 
         self._print_connection_info(hosts, cluster_id, head_ip=head_ip, dashboard_port=dashboard_port, dashboard=dashboard)
 
-        exec_result = run_remote_script(
-            ctx.head_host,
-            exec_script,
-            timeout=60,
-            dry_run=dry_run,
-            **ctx.ssh_kwargs,
-        )
+        # Detached dispatch returns once the serve process is started, so a
+        # wall-clock cap guards against a hung dispatch. Foreground exec *is*
+        # the serve process: it blocks for the server's life and its exit
+        # status is what a supervisor (``export systemd``'s
+        # Restart=on-failure) reacts to, so it gets no cap, and the launch's
+        # host reservation is released first rather than held for that life.
+        if not detached:
+            from sparkrun.core.coordination import release_reservations
+
+            release_reservations()
+        try:
+            exec_result = run_remote_script(
+                ctx.head_host,
+                exec_script,
+                timeout=60 if detached else None,
+                dry_run=dry_run,
+                **ctx.ssh_kwargs,
+            )
+        except BaseException:
+            if foreground is not None:
+                foreground.cleanup(failed=True)
+            raise
         logger.info("Step 5/5: Serve command dispatched (%.1fs)", time.monotonic() - t0)
 
         if dry_run:
@@ -602,14 +624,19 @@ class VllmRayRuntime(VllmRuntimeBase):
                 logger.error("  %s", line)
             # `docker logs` is blind to the serve script's redirected output
             # file -- emit it explicitly so the user sees the real traceback.
-            dump_serve_log(ctx.head_host, head_container, ctx.ssh_kwargs, executor=executor)
-            cleanup_after_failure(
-                ctx,
-                executor,
-                container_names=[head_container, worker_container],
-                reason="Ray serve exec failed",
-            )
+            dump_serve_log(ctx.head_host, serve_container, ctx.ssh_kwargs, executor=executor)
+            if foreground is not None:
+                foreground.cleanup(failed=True)
+            else:
+                cleanup_after_failure(
+                    ctx,
+                    executor,
+                    container_names=[head_container, worker_container],
+                    reason="Ray serve exec failed",
+                )
             return 1
+        if foreground is not None:
+            foreground.cleanup()
         return 0
 
     def _print_connection_info(self, hosts, cluster_id, head_ip=None, dashboard_port=8265, dashboard=True):
