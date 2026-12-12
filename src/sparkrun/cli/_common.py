@@ -117,6 +117,21 @@ def _get_context(ctx, config_path=None) -> "SparkrunContext":
 
     sctx.verbose = verbose_count > 0
     sctx.progress = progress
+    # Presentation belongs to the CLI; library/daemon contexts stay headless.
+    from sparkrun.core.operation import OperationState
+    from sparkrun.utils.cli_progress import ProgressDisplay
+
+    display = ctx.with_resource(ProgressDisplay(enabled=0 <= verbose_count < 2))
+    state = sctx.operation or OperationState(events=sctx.events)
+    state.observers.append(display)
+    sctx.operation = state
+    ctx.call_on_close(lambda: state.observers.remove(display))
+
+    def confirm_with_progress(request):
+        with display.suspend():
+            return confirm_request(request)
+
+    sctx.confirmation_handler = confirm_with_progress
     obj["sparkrun_ctx"] = sctx
     return sctx
 

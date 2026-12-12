@@ -71,6 +71,28 @@ operation; callback-generated feedback is not recursively delivered. Join
 producer threads and exit heartbeat contexts before returning from an operation.
 Throttle repeated counters; publish stage changes and verified outcomes promptly.
 
+## Terminal presentation
+
+CLI commands enable the shared `sparkrun.utils.cli_progress.ProgressDisplay`.
+Interactive stderr shows live byte progress, throughput, and ETA. Redirected
+output uses throttled text; stdout remains available for results and JSON.
+`--quiet` disables the display, and `-vv`/`-vvv` retain ordinary diagnostic logs.
+Library, daemon, web, and GUI callers do not enable terminal presentation.
+
+The display consumes the existing feedback envelope. Give each concurrent
+activity a stable reporter ID. Exact totals enable percentages and ETA;
+unknown or upper-bound totals remain indeterminate. Publish a terminal status
+after verification, rather than treating the byte total as success.
+For resumed/cached downloads, an optional monotonically increasing
+`metrics.transferred_bytes` counter lets the display measure throughput without
+counting preexisting bytes. `metrics.progress_label` optionally supplies a
+compact bar label while `message` remains useful in plain output.
+
+Other terminal entry points can attach the context manager as an operation
+observer; it has no Click dependency. It restores logging on exit and supports
+`display.suspend()` around interactive prompts. API consumers should render
+structured events with their own frontend instead.
+
 ## Library and daemon consumers
 
 ```python

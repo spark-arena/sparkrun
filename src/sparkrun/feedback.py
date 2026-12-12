@@ -140,7 +140,12 @@ class FeedbackReporter:
         if self._state is not None:
             self._state.feedback(deepcopy(payload))
         if log_message:
-            (self._logger or logging.getLogger(self.source)).log(_LEVELS[level], "%s", message, extra=LOG_EXTRA)
+            (self._logger or logging.getLogger(self.source)).log(
+                _LEVELS[level],
+                "%s",
+                message,
+                extra={**LOG_EXTRA, "sparkrun_feedback_event": payload},
+            )
         return payload
 
     @contextmanager
