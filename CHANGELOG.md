@@ -30,7 +30,8 @@ first tagged release containing them, regardless of their original commit date.
   (the host/cluster resolution core commands use), `run_monitor_ui`,
   `resolve_monitor_backend`, `load_recipe`, `describe_untrusted_hooks`, `get_job`,
   `runtime_family` / `runtime_display_name`, and re-exports of the monitoring,
-  log-source and recipe-preview types they need.
+  log-source and recipe-preview types they need. `sparkrun.plugins.cli_context(ctx)`
+  gives a plugin command the context built-in commands use.
 
 ### Changed
 
