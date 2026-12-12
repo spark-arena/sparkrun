@@ -712,7 +712,7 @@ def authorize_recipe_hooks(recipe, *, trust: bool, dry_run: bool, sctx=None) -> 
             "Recipe '%s' is not from a trusted source and runs hooks (%s), and this session is not interactive. "
             "Audit the recipe, then re-run with --trust." % (label, ", ".join(hooks))
         )
-    summary = api.describe_untrusted_hooks(recipe, label=label, sctx=sctx)
+    summary = api.describe_untrusted_hooks(recipe, label=label, hooks=hooks, sctx=sctx)
     if summary is None or not confirm_untrusted_hooks(summary):
         raise click.ClickException("Launch cancelled: the recipe's hooks were not authorized.")
     return True

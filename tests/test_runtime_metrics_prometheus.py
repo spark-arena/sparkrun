@@ -49,7 +49,8 @@ def test_parser_reads_labels_escapes_types_and_drops_non_finite():
         'h_bucket{le="+Inf"} 7 # {trace_id="abc"} 1.0\n'
         "# EOF\n"
     )
-    assert [s.name for s in payload.samples] == ["x", "y", "h_bucket"]
+    assert [s.name for s in payload.samples] == ["x", "y", "z", "w", "h_bucket"]
+    assert payload.total("z") is None and payload.total("y") == 2
     x = payload.first("x")
     assert x.value == 3.5 and x.label("a") == "1" and x.label("b") == 'q"uote\\ and\nnewline'
     assert payload.first("h_bucket").label("le") == "+Inf"
@@ -109,6 +110,7 @@ def test_vllm_v0_spellings_still_resolve(v):
     assert metrics[M.PREFIX_CACHE_QUERIES_TOTAL].value == 20
     # A series the engine does not emit is absent, never zero.
     assert M.DRAFT_TOKENS_ACCEPTED_TOTAL not in metrics
+    assert metrics["vllm.gpu_prefix_cache_hit_rate"].value == 0.4
 
 
 def test_vllm_data_parallel_rows_add_counts_and_average_fractions(v):
@@ -327,7 +329,16 @@ def test_host_reader_returns_prometheus_text_and_stops_on_404_and_401(text_serve
         assert target.read().state == "invalid"
 
 
-def test_non_finite_values_never_become_metrics():
-    payload = parse_prometheus_text("a NaN\nb 1\n")
-    assert [s.name for s in payload.samples] == ["b"]
-    assert all(math.isfinite(s.value) for s in payload.samples)
+def test_non_finite_rows_make_the_series_absent_not_a_smaller_sum():
+    from sparkrun.runtimes._prometheus_metrics import SeriesMapping, decode_series
+
+    payload = parse_prometheus_text('gen{engine="0"} 100\ngen{engine="1"} NaN\nok 3\n')
+    assert payload.total("gen") is None
+    table = (SeriesMapping("generated_tokens_total", "tokens", "counter", ("gen",)), SeriesMapping("ok_total", "x", "counter", ("ok",)))
+    assert [m.name for m in decode_series(payload, table)] == ["ok_total"]
+    assert not any(math.isnan(m.value) for m in decode_series(payload, table))
+
+
+def test_whitespace_before_labels_is_tolerated():
+    payload = parse_prometheus_text('a {x="1"} 1\nb\t  {y="2"} 2\n')
+    assert payload.first("a").label("x") == "1" and payload.first("b").value == 2

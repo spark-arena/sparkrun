@@ -9,8 +9,10 @@ Only what inference engines emit is supported: ``# HELP`` / ``# TYPE``
 comments, label sets with escapes, optional timestamps (ignored), and
 histogram/summary component series (``_bucket``, ``_sum``, ``_count``),
 which are returned as ordinary rows. Non-finite values (``NaN``, ``+Inf``)
-are dropped, because :class:`~sparkrun.core.runtime_metrics.RuntimeMetric`
-only carries finite numbers; a histogram's ``le="+Inf"`` *label* is kept.
+are kept as rows so a decoder can tell "one engine reported NaN" from "the
+series is absent"; :meth:`PrometheusPayload.total` returns ``None`` for a
+series with any non-finite row rather than a sum that silently dropped one
+(which a counter history would read as a reset).
 OpenMetrics exemplars and ``# EOF`` are tolerated and ignored.
 """
 
@@ -75,6 +77,8 @@ class PrometheusPayload:
         for name in names:
             rows = self.series(name)
             if rows:
+                if not all(math.isfinite(row.value) for row in rows):
+                    return None
                 return sum(row.value for row in rows)
         return None
 
@@ -134,8 +138,12 @@ def _parse_labels(text: str, start: int) -> tuple[tuple[tuple[str, str], ...], i
 
 def _parse_value(token: str) -> float:
     lowered = token.lower()
-    if lowered in {"nan", "+inf", "inf", "-inf"}:
+    if lowered == "nan":
         return math.nan
+    if lowered in {"+inf", "inf"}:
+        return math.inf
+    if lowered == "-inf":
+        return -math.inf
     return float(token)
 
 
@@ -167,13 +175,16 @@ def parse_prometheus_text(text: str) -> PrometheusPayload:
             raise ValueError("Invalid series name")
         name = match.group(0)
         i = match.end()
+        j = i
+        while j < len(line) and line[j] in " \t":
+            j += 1
+        if j < len(line) and line[j] == "{":
+            i = j  # tolerate whitespace before the label set: "name {a="b"} 1"
         labels: tuple[tuple[str, str], ...] = ()
         if i < len(line) and line[i] == "{":
             labels, i = _parse_labels(line, i)
         rest = line[i:].split("#", 1)[0].split()
         if not rest:
             raise ValueError("Missing sample value")
-        value = _parse_value(rest[0])
-        if math.isfinite(value):
-            samples.append(PromSample(name, labels, value))
+        samples.append(PromSample(name, labels, _parse_value(rest[0])))
     return PrometheusPayload(tuple(samples), tuple(sorted(types.items())))

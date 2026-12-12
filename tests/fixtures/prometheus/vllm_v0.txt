@@ -12,3 +12,5 @@ vllm:gpu_prefix_cache_queries_total{model_name="m"} 20.0
 vllm:prompt_tokens_total{model_name="m"} 100.0
 # TYPE vllm:generation_tokens_total counter
 vllm:generation_tokens_total{model_name="m"} 50.0
+# TYPE vllm:gpu_prefix_cache_hit_rate gauge
+vllm:gpu_prefix_cache_hit_rate{model_name="m"} 0.4

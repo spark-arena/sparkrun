@@ -79,7 +79,7 @@ class VllmRuntimeBase(RuntimePlugin):
         engines label their rows by ``engine``; counts add up and KV usage
         averages across them.
         """
-        from sparkrun.core.runtime_metrics import WellKnownMetrics as M
+        from sparkrun.core.runtime_metrics import MetricDescriptor, WellKnownMetrics as M
         from sparkrun.runtimes._prometheus_metrics import SeriesMapping as S, prometheus_metrics_spec
 
         return prometheus_metrics_spec(
@@ -105,8 +105,11 @@ class VllmRuntimeBase(RuntimePlugin):
                 ),
                 S(M.DRAFT_TOKENS_ACCEPTED_TOTAL, "tokens", "counter", ("vllm:spec_decode_num_accepted_tokens_total",)),
                 S(M.DRAFT_TOKENS_PROPOSED_TOTAL, "tokens", "counter", ("vllm:spec_decode_num_draft_tokens_total",)),
+                # V0 reports its prefix-cache hit rate as a gauge only.
+                S("vllm.gpu_prefix_cache_hit_rate", "fraction", "gauge", ("vllm:gpu_prefix_cache_hit_rate",), combine="mean"),
             ),
             ratios=(M.PREFIX_CACHE_HIT_RATIO, M.DRAFT_ACCEPTANCE_RATIO),
+            descriptors=(MetricDescriptor("vllm.gpu_prefix_cache_hit_rate", "hit", "fraction", 61),),
         )
 
     def model_revision_flags(self) -> tuple[str, ...]:

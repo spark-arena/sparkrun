@@ -59,7 +59,8 @@ RUNTIME_METRICS_FRAME_SCHEMA = object_schema(
         "segment": {"type": "integer"},
         "descriptors": {"type": "array", "items": _METRIC_DESCRIPTOR},
     },
-    required=("state", "sample", "rates", "last_success_at", "sample_age", "error_code", "error_message", "segment", "descriptors"),
+    # descriptors is optional so frames from an older daemon still validate.
+    required=("state", "sample", "rates", "last_success_at", "sample_age", "error_code", "error_message", "segment"),
 )
 
 _REGISTRY_MUTATION_RESULT = {

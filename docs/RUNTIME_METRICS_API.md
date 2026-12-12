@@ -78,8 +78,10 @@ such as drafts/round rather than a percentage.
 JSON document. `format="prometheus"` reads the text exposition format: the host
 reader returns the bytes unparsed and core parses them on the control machine
 into a `PrometheusPayload` (rows of `PromSample(name, labels, value)`, with
-`series()`, `first()`, `total()` and `type_of()` helpers). Non-finite values are
-dropped and a malformed line fails the reading as `invalid`.
+`series()`, `first()`, `total()` and `type_of()` helpers). Non-finite rows are kept,
+and `total()` returns `None` for a series containing one, so a decoder never
+publishes a counter sum that silently lost an engine. A malformed line fails the
+reading as `invalid`.
 
 ```python
 from sparkrun.plugins import RuntimeMetric, RuntimeMetricsSpec, WellKnownMetrics
