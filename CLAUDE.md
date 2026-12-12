@@ -1990,6 +1990,39 @@ equivalence deduplication.
 The `--simple` / `--json` telemetry-only paths still use `ClusterMonitor`
 directly.
 
+### Frontend contract (`api/_frontend.py`, `core/log_vocabulary.py`)
+
+The interactive monitor ships as the `sparkrun-tui` plugin (default on alpha;
+core's `cli/_monitor_*` UI is the fallback until it is default everywhere). A
+frontend imports only `sparkrun.api` / `sparkrun.plugins` / `sparkrun.application`
+— the TUI has a test failing on anything else — so what it needs is public:
+`api.resolve_target` (the CLI's `resolve_host_context` is a thin renderer over
+`core/host_context.resolve_host_context_core`, and the API version never mutates
+config), `api.run_monitor_ui` (the one path for `cluster monitor` and `sparkrun
+tui`; it forwards the cluster definition, never the CLI's global SSH defaults),
+`plugins.cli_context(ctx)`, `api.load_recipe`, `api.describe_untrusted_hooks`,
+`api.get_job`, `api.runtime_family`, and lazy re-exports of the monitoring,
+log-source and recipe-preview types. New public functions need a daemon
+`EXCLUSIONS` entry (`daemon/coverage.py`) or a wire op.
+
+Runtime knowledge lives on the runtime, expressed as semantics, never styles:
+`RuntimePlugin.log_vocabulary()` returns regex rules tagged with `LOG_ROLES`
+(a role a frontend does not know stays unstyled, so the set can grow), and
+`runtime_metrics_spec()` may declare `MetricDescriptor`s (label, semantic
+format, priority, summary). Core supplies descriptors for the `WellKnownMetrics`
+names and every frame carries the effective set, failed frames included.
+
+Metrics specs may declare `format="prometheus"`: the host reader returns text
+unparsed and `core/prometheus_text.py` parses it control-side. vLLM, SGLang and
+llama.cpp map their `/metrics` onto the shared names through
+`runtimes/_prometheus_metrics.py` (series spellings listed newest first, absent
+never zero). Structured SGLang/llama.cpp recipes now render `--enable-metrics` /
+`--metrics` (off with `-o enable_metrics=false` / `-o metrics=false`); a
+`command:` template is rendered as written. A 404 or 401/403 ends the target as
+`unsupported` rather than being polled, and the TUI then hands the footer back
+to log scraping. The CLI's context carries a terminal confirmation handler, so a
+full-screen frontend must bind its own (`ConfirmationBroker`); the TUI does.
+
 ### Transport Layer (`transports/`)
 
 The **transport** is the connectivity seam: *how sparkrun reaches / prepares a

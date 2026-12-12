@@ -46,6 +46,9 @@ _LLAMA_CPP_FLAG_MAP = {
 # Defaults injected when not set in recipe config
 _LLAMA_CPP_DEFAULTS = {
     "split_mode": "layer",
+    # Serves Prometheus /metrics for the runtime metrics API and the monitor;
+    # ``-o metrics=false`` turns it off. Templates are rendered as written.
+    "metrics": True,
 }
 
 # Boolean flags (present when truthy, absent when falsy)
@@ -53,6 +56,7 @@ _LLAMA_CPP_BOOL_FLAGS = {
     "cont_batching": "--cont-batching",
     "no_webui": "--no-webui",
     "jinja": "--jinja",
+    "metrics": "--metrics",
 }
 
 # Keys with bespoke emission logic (handled by ``_special_flags``), excluded
@@ -115,6 +119,39 @@ class LlamaCppRuntime(RuntimePlugin):
 
     def serve_flag_map(self):
         return {**_LLAMA_CPP_FLAG_MAP, **_LLAMA_CPP_BOOL_FLAGS}
+
+    def log_vocabulary(self):
+        """llama.cpp's ``0.00.035.064 I llama_model_load: …`` (common/log: timestamp, level letter)."""
+        from sparkrun.core.log_vocabulary import LogRule, LogVocabulary
+
+        return LogVocabulary(
+            rules=(
+                LogRule(r"\b(?:llama|common|ggml|metal|cuda|vulkan|sycl|tokeniz|model)\w*(?=:)", "process"),
+                LogRule(r"\b\w{2,20}: (\d[\d.]*)", "data", group=1),  # n_ctx: 4096
+            ),
+            signature=r"^(?:\[\d[\d.]*\]\s*|\d[\d.]+\s+)[IWEDC]\s",
+            aliases=("llamacpp",),
+        )
+
+    def runtime_metrics_spec(self, context):
+        """llama-server's Prometheus ``/metrics`` (served with ``--metrics``).
+
+        Structured recipes enable it by default. A template without the flag
+        answers 404 and a server with ``--api-key`` answers 401; the reader
+        reports both as unsupported rather than polling them.
+        """
+        from sparkrun.core.runtime_metrics import WellKnownMetrics as M
+        from sparkrun.runtimes._prometheus_metrics import SeriesMapping as S, prometheus_metrics_spec
+
+        return prometheus_metrics_spec(
+            (
+                S(M.ACTIVE_REQUESTS, "requests", "gauge", ("llamacpp:requests_processing",)),
+                S(M.PENDING_REQUESTS, "requests", "gauge", ("llamacpp:requests_deferred",)),
+                S(M.PREFILL_TOKENS_TOTAL, "tokens", "counter", ("llamacpp:prompt_tokens_total",)),
+                S(M.GENERATED_TOKENS_TOTAL, "tokens", "counter", ("llamacpp:tokens_predicted_total",)),
+                S(M.KV_CACHE_USED_FRACTION, "fraction", "gauge", ("llamacpp:kv_cache_usage_ratio",)),
+            ),
+        )
 
     # RPC workers talk to the head over llama.cpp's own RPC protocol rather than
     # sharing a process group, so a worker genuinely may run a different build.

@@ -65,6 +65,21 @@ EXCLUSIONS = {
     "setup.load_identity": "Reads the caller's own private key file; setup.resolve_control_key reports the identity in use.",
     "setup.validate_public_key": "Pure validation helper used before a key is embedded in a remote script.",
     "model_cache.reconcile_claims": "Composes status with model_cache.list and model_cache.reconcile; use the CLI or Python API.",
+    # Frontend contract (api._frontend): in-process helpers for UI plugins.
+    "resolve_target": "Resolves the caller's own --hosts/--cluster selection; daemon operations take hosts and cluster directly.",
+    "resolve_monitor_backend": "Pure configuration read; /v1/streams/monitor accepts the backend.",
+    "run_monitor_ui": "Runs a local interactive UI in this process; /v1/streams/monitor serves remote frontends.",
+    "log_vocabularies": "Returns live regex vocabularies for in-process log viewers; not yet a wire contract.",
+    "runtime_family": "Pure naming helper; catalog results already carry runtime names.",
+    "runtime_display_name": "Pure naming helper; catalog results already carry runtime names.",
+    "load_recipe": "Returns a live Recipe; catalog.recipe exposes a bounded preview and run resolves it server-side.",
+    "describe_untrusted_hooks": "Takes a live Recipe; workloads.run applies the same gate server-side and catalog.recipe reports trust.",
+    "get_job": "Single-record read for in-process frontends; the job listing operation returns the same JobInfo.",
+    "recipe_matches_query": "Pure matching predicate; catalog.search applies it server-side.",
+    "is_local_model_path": "Pure path predicate used by in-process launch previews.",
+    "apply_recipe_overrides": "Mutates a live Recipe; workloads.run and workloads.plan take the same overrides server-side.",
+    "check_fit": "Takes a live VRAM estimate; workloads.plan reports fit server-side.",
+    "source_sort_key": "Pure ordering helper for LogSource values returned by the logs stream.",
 }
 K8S_OPERATIONS = {
     name: "plugins.k8s." + name

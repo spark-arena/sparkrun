@@ -11,6 +11,17 @@ from urllib.parse import urlsplit
 
 RUNTIME_METRICS_API_VERSION = 1
 
+#: Payload formats a spec may declare. ``json`` hands the decoder the parsed
+#: document; ``prometheus`` hands it a
+#: :class:`~sparkrun.core.prometheus_text.PrometheusPayload` parsed on the
+#: control machine from the text exposition format.
+PAYLOAD_FORMATS = ("json", "prometheus")
+
+#: Display formats a :class:`MetricDescriptor` may declare. They are semantic,
+#: not styles: ``fraction`` is a 0..1 quantity a frontend may show as a
+#: percentage, ``rate`` is a per-second quantity. Frontends own presentation.
+DISPLAY_FORMATS = ("number", "count", "rate", "fraction", "seconds", "bytes")
+
 
 @dataclass(frozen=True)
 class RuntimeMetric:
@@ -63,12 +74,52 @@ class RuntimeMetricRatio:
 
 
 @dataclass(frozen=True)
+class MetricDescriptor:
+    """How a frontend should label one metric, derived rate, or ratio.
+
+    ``label`` fits a narrow footer field. ``priority`` orders display (lower
+    first; narrow frontends drop from the end). ``summary=False`` keeps a
+    metric out of compact views while leaving it in detail views. A metric
+    without a descriptor is still delivered; frontends show it by name in
+    detail views only.
+    """
+
+    name: str
+    label: str
+    format: str = "number"
+    priority: int = 100
+    summary: bool = True
+
+    def __post_init__(self):
+        RuntimeMetric(self.name, 0, "descriptor")
+        if not isinstance(self.label, str) or not 0 < len(self.label) <= 8 or any(ord(c) < 32 for c in self.label):
+            raise ValueError("Metric descriptor labels must be 1-8 printable characters")
+        if self.format not in DISPLAY_FORMATS:
+            raise ValueError("Unknown metric display format: %r" % (self.format,))
+        if type(self.priority) is not int or not 0 <= self.priority <= 10_000:
+            raise ValueError("Metric descriptor priority must be an integer in 0..10000")
+        if type(self.summary) is not bool:
+            raise TypeError("Metric descriptor summary must be a boolean")
+
+
+@dataclass(frozen=True)
 class RuntimeMetricsSpec:
     path: str
     decode: Callable[[object], tuple[RuntimeMetric, ...]] = field(repr=False, compare=False)
     ratios: tuple[RuntimeMetricRatio, ...] = ()
+    format: str = "json"
+    descriptors: tuple[MetricDescriptor, ...] = ()
 
     def __post_init__(self):
+        if self.format not in PAYLOAD_FORMATS:
+            raise ValueError("Unknown metrics payload format: %r" % (self.format,))
+        if not isinstance(self.descriptors, tuple) or len(self.descriptors) > 64:
+            raise ValueError("Invalid metric descriptors")
+        for descriptor in self.descriptors:
+            if not isinstance(descriptor, MetricDescriptor):
+                raise TypeError("Expected MetricDescriptor")
+        if len({d.name for d in self.descriptors}) != len(self.descriptors):
+            raise ValueError("Duplicate metric descriptor")
         parsed = urlsplit(self.path)
         if not self.path.startswith("/") or self.path.startswith("//") or parsed.scheme or parsed.netloc or parsed.fragment:
             raise ValueError("Metrics path must be relative to the serving endpoint")
@@ -144,12 +195,97 @@ class RuntimeMetricsFrame:
     error_code: str | None = None
     error_message: str | None = None
     segment: int = 0
+    descriptors: tuple[MetricDescriptor, ...] = ()
+
+
+# ---------------------------------------------------------------------------
+# Well-known metric names
+# ---------------------------------------------------------------------------
+#
+# Decoders map engine-specific series onto these names so every frontend can
+# present any runtime without knowing it. Counters ending in ``_total`` gain a
+# ``_per_second`` rate from core; ratios are declared with
+# ``RuntimeMetricRatio`` (the two below are provided ready-made). All are
+# ``scope="workload"`` service totals. A runtime-specific quantity keeps its own
+# (ideally dotted, ``flare.*``) name and declares a descriptor on its spec.
+
+ACTIVE_REQUESTS = "active_requests"  # gauge, requests
+PENDING_REQUESTS = "pending_requests"  # gauge, requests
+REQUESTS_COMPLETED_TOTAL = "requests_completed_total"  # counter, requests
+REQUESTS_FAILED_TOTAL = "requests_failed_total"  # counter, requests
+PREFILL_TOKENS_TOTAL = "prefill_tokens_total"  # counter, tokens (prompt tokens processed)
+GENERATED_TOKENS_TOTAL = "generated_tokens_total"  # counter, tokens
+KV_CACHE_USED_FRACTION = "kv_cache_used_fraction"  # gauge, fraction 0..1
+KV_TOTAL_PAGES = "kv_total_pages"  # gauge, pages
+KV_FREE_PAGES = "kv_free_pages"  # gauge, pages
+KV_CACHED_PAGES = "kv_cached_pages"  # gauge, pages
+PREFIX_CACHE_HITS_TOTAL = "prefix_cache_hits_total"  # counter, tokens
+PREFIX_CACHE_QUERIES_TOTAL = "prefix_cache_queries_total"  # counter, tokens
+DRAFT_TOKENS_ACCEPTED_TOTAL = "draft_tokens_accepted_total"  # counter, tokens
+DRAFT_TOKENS_PROPOSED_TOTAL = "draft_tokens_proposed_total"  # counter, tokens
+FIRST_RESPONSE_MEDIAN_SECONDS = "first_response_median_seconds"  # gauge, seconds
+
+PREFIX_CACHE_HIT_RATIO = RuntimeMetricRatio("prefix_cache_hit_ratio", PREFIX_CACHE_HITS_TOTAL, PREFIX_CACHE_QUERIES_TOTAL, "fraction")
+DRAFT_ACCEPTANCE_RATIO = RuntimeMetricRatio("draft_acceptance_ratio", DRAFT_TOKENS_ACCEPTED_TOTAL, DRAFT_TOKENS_PROPOSED_TOTAL, "fraction")
+
+
+class WellKnownMetrics:
+    """Namespace of the well-known names and ready-made ratios above.
+
+    ``from sparkrun.plugins import WellKnownMetrics as M`` then
+    ``RuntimeMetric(M.GENERATED_TOKENS_TOTAL, ...)`` keeps decoders and
+    frontends from spelling a shared name two ways.
+    """
+
+    ACTIVE_REQUESTS = ACTIVE_REQUESTS
+    PENDING_REQUESTS = PENDING_REQUESTS
+    REQUESTS_COMPLETED_TOTAL = REQUESTS_COMPLETED_TOTAL
+    REQUESTS_FAILED_TOTAL = REQUESTS_FAILED_TOTAL
+    PREFILL_TOKENS_TOTAL = PREFILL_TOKENS_TOTAL
+    GENERATED_TOKENS_TOTAL = GENERATED_TOKENS_TOTAL
+    KV_CACHE_USED_FRACTION = KV_CACHE_USED_FRACTION
+    KV_TOTAL_PAGES = KV_TOTAL_PAGES
+    KV_FREE_PAGES = KV_FREE_PAGES
+    KV_CACHED_PAGES = KV_CACHED_PAGES
+    PREFIX_CACHE_HITS_TOTAL = PREFIX_CACHE_HITS_TOTAL
+    PREFIX_CACHE_QUERIES_TOTAL = PREFIX_CACHE_QUERIES_TOTAL
+    DRAFT_TOKENS_ACCEPTED_TOTAL = DRAFT_TOKENS_ACCEPTED_TOTAL
+    DRAFT_TOKENS_PROPOSED_TOTAL = DRAFT_TOKENS_PROPOSED_TOTAL
+    FIRST_RESPONSE_MEDIAN_SECONDS = FIRST_RESPONSE_MEDIAN_SECONDS
+    PREFIX_CACHE_HIT_RATIO = PREFIX_CACHE_HIT_RATIO
+    DRAFT_ACCEPTANCE_RATIO = DRAFT_ACCEPTANCE_RATIO
+
+
+#: Descriptors core supplies for the well-known names; a spec's own
+#: descriptor for the same name wins.
+DEFAULT_METRIC_DESCRIPTORS: tuple[MetricDescriptor, ...] = (
+    MetricDescriptor(ACTIVE_REQUESTS, "jobs", "count", 10),
+    MetricDescriptor(PENDING_REQUESTS, "queue", "count", 20),
+    MetricDescriptor("prefill_tokens_per_second", "pp", "rate", 30),
+    MetricDescriptor("generated_tokens_per_second", "tg", "rate", 40),
+    MetricDescriptor(KV_CACHE_USED_FRACTION, "kv", "fraction", 50),
+    MetricDescriptor("prefix_cache_hit_ratio", "hit", "fraction", 60),
+    MetricDescriptor("draft_acceptance_ratio", "spec", "fraction", 70),
+    MetricDescriptor(FIRST_RESPONSE_MEDIAN_SECONDS, "ttft", "seconds", 80),
+    MetricDescriptor(KV_CACHED_PAGES, "cached", "count", 90, summary=False),
+    MetricDescriptor("requests_completed_per_second", "done", "rate", 100, summary=False),
+    MetricDescriptor("requests_failed_per_second", "failed", "rate", 110, summary=False),
+)
+
+
+def effective_descriptors(spec: RuntimeMetricsSpec | None) -> tuple[MetricDescriptor, ...]:
+    """Core defaults overlaid with *spec*'s own descriptors, ordered by priority."""
+    merged = {d.name: d for d in DEFAULT_METRIC_DESCRIPTORS}
+    if spec is not None:
+        merged.update({d.name: d for d in spec.descriptors})
+    return tuple(sorted(merged.values(), key=lambda d: (d.priority, d.name)))
 
 
 class RuntimeMetricsHistory:
     """Per-target state; no aggregation across scopes or series identities."""
 
-    def __init__(self, ratios=()):
+    def __init__(self, ratios=(), descriptors=()):
+        self.descriptors = tuple(descriptors)
         self.ratios = ratios
         self.points = deque(maxlen=256)
         self._window = deque(maxlen=256)
@@ -229,7 +365,7 @@ class RuntimeMetricsHistory:
                             )
                         )
         self._window.append((now, current))
-        frame = RuntimeMetricsFrame("ok", sample, tuple(rates), sample.observed_at, 0.0, segment=self.segment)
+        frame = RuntimeMetricsFrame("ok", sample, tuple(rates), sample.observed_at, 0.0, segment=self.segment, descriptors=self.descriptors)
         self.points.append((now, frame))
         while self.points and now - self.points[0][0] > 120:
             self.points.popleft()

@@ -100,8 +100,23 @@ def registered_cli_commands() -> list[CliCommandSpec]:
     return list(_CLI_EXTENSIONS)
 
 
+def cli_context(ctx: Any) -> Any:
+    """The :class:`~sparkrun.core.context.SparkrunContext` a plugin command runs with.
+
+    Call it from inside a registered Click command with its ``click.Context``.
+    It is the context every built-in command uses: the application binding,
+    ``--config``, verbosity, progress, and the CLI's terminal confirmation
+    handler (a full-screen UI must bind its own, see ``ConfirmationBroker``).
+    Click is imported only when this is called.
+    """
+    from sparkrun.cli._common import _get_context
+
+    return _get_context(ctx)
+
+
 __all__ = [
     "CliCommandSpec",
+    "cli_context",
     "register_cli_command",
     "registered_cli_commands",
     "CliOptionSpec",

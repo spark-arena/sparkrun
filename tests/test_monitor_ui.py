@@ -23,7 +23,7 @@ def clean_registry(monkeypatch):
 @pytest.fixture
 def monitor(monkeypatch, tmp_path):
     sctx = SimpleNamespace(config=SimpleNamespace(cache_dir=tmp_path, monitor_backend="nv-monitor"))
-    target = SimpleNamespace(host_list=["h1", "h2"], cluster_name="lab")
+    target = SimpleNamespace(host_list=["h1", "h2"], cluster_name="lab", cluster_def=None)
     resolve = Mock(return_value=target)
     monkeypatch.setattr(_cluster, "_get_context", lambda ctx: sctx)
     monkeypatch.setattr(_cluster, "resolve_host_context", resolve)
@@ -74,9 +74,9 @@ def test_plugin_receives_resolved_context_and_core_closes_session(monitor):
     assert result.exit_code == 0, result.output
     assert received == [MonitorUIContext(monitor.session, ("h1", "h2"), 5, str(monitor.sctx.config.cache_dir), "lab", monitor.sctx)]
     monitor.resolve.assert_called_once_with(None, None, "lab", monitor.sctx.config)
-    monitor.opened.assert_called_once_with(
-        ["h1", "h2"], cluster="lab", ssh_kwargs={"ssh_user": "tester"}, interval=5, backend="bash", sctx=monitor.sctx
-    )
+    # The plugin path is api.run_monitor_ui: the cluster supplies its own SSH
+    # settings, so the CLI's global defaults are not forwarded over them.
+    monitor.opened.assert_called_once_with(["h1", "h2"], cluster="lab", interval=5, backend="bash", sctx=monitor.sctx)
     monitor.session.close.assert_called_once_with()
     monitor.app.assert_not_called()
     monitor.frames.assert_not_called()

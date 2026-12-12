@@ -11,6 +11,7 @@ from sparkrun.models.cache_reports import CacheEntry, CacheLocation, CacheReport
 DTO_FIELDS = {
     "sparkrun.confirmation.ConfirmationRequest": ["source", "kind", "message", "title", "details", "default", "timeout", "request_id"],
     "sparkrun.confirmation.ConfirmationResponse": ["request_id", "accepted"],
+    "sparkrun.core.runtime_metrics.MetricDescriptor": ["name", "label", "format", "priority", "summary"],
     "sparkrun.core.runtime_metrics.RuntimeMetric": ["name", "value", "unit", "kind", "scope", "rank", "host", "labels"],
     "sparkrun.core.runtime_metrics.RuntimeMetricsSample": ["workload_id", "runtime", "source_id", "generation", "observed_at", "metrics"],
     "sparkrun.core.runtime_metrics.RuntimeMetricsFrame": [
@@ -22,6 +23,7 @@ DTO_FIELDS = {
         "error_code",
         "error_message",
         "segment",
+        "descriptors",
     ],
     "sparkrun.api._build_models.BuildOptions": [
         "hosts",

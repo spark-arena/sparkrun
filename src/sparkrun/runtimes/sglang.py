@@ -109,6 +109,12 @@ _SGLANG_BOOL_FLAGS = {
     "enable_cache_report",
 }
 
+# Defaults for command-less (structured) recipes, below every recipe and CLI
+# value. ``enable_metrics`` serves Prometheus /metrics, which the runtime
+# metrics API and the monitor read; ``-o enable_metrics=false`` turns it off.
+# A ``command:`` template is rendered as written and gets none of these.
+_SGLANG_STRUCTURED_DEFAULTS = {"enable_metrics": True}
+
 
 class _SglangTopology(NamedTuple):
     """How a launch's ranks group into SGLang distributed worlds.
@@ -549,9 +555,16 @@ class SglangRuntime(RuntimePlugin):
         # whether --dp-size is legal depends on the launch topology.
         skip = {"tensor_parallel", "data_parallel"}
         skip.update(skip_keys)
+        flag_config = config
+        if any(config.get(key) is None for key in _SGLANG_STRUCTURED_DEFAULTS):
+            from scitrera_app_framework import Variables
+            from scitrera_app_framework.api.variables import EnvPlacement
+
+            exported = config.export_all_variables() if isinstance(config, Variables) else dict(config)
+            flag_config = Variables(sources=(exported, _SGLANG_STRUCTURED_DEFAULTS), env_placement=EnvPlacement.IGNORED)
         parts.extend(
             self.build_flags_from_map(
-                config,
+                flag_config,
                 _SGLANG_FLAG_MAP,
                 bool_keys=_SGLANG_BOOL_FLAGS,
                 skip_keys=skip,
@@ -588,6 +601,42 @@ class SglangRuntime(RuntimePlugin):
             base += " --dist-init-addr %s:25000 --nnodes %d" % (head_ip, world_nodes)
 
         return base
+
+    def log_vocabulary(self):
+        """SGLang's ``[2026-10-11 08:12:34 TP0] INFO …`` lines; the generic vocabulary covers the rest."""
+        from sparkrun.core.log_vocabulary import LogVocabulary
+
+        return LogVocabulary(signature=r"^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} TP\d+\]")
+
+    def runtime_metrics_spec(self, context):
+        """SGLang's Prometheus ``/metrics`` (served with ``--enable-metrics``).
+
+        Structured recipes enable it by default; a ``command:`` template
+        without the flag answers 404, which the reader reports as unsupported.
+        Rows are labelled per data-parallel / TP rank: counts add up and
+        fractions average.
+        """
+        from sparkrun.core.runtime_metrics import MetricDescriptor, WellKnownMetrics as M
+        from sparkrun.runtimes._prometheus_metrics import SeriesMapping as S, prometheus_metrics_spec
+
+        return prometheus_metrics_spec(
+            (
+                S(M.ACTIVE_REQUESTS, "requests", "gauge", ("sglang:num_running_reqs",)),
+                S(M.PENDING_REQUESTS, "requests", "gauge", ("sglang:num_queue_reqs",)),
+                S(M.PREFILL_TOKENS_TOTAL, "tokens", "counter", ("sglang:prompt_tokens_total",)),
+                S(M.GENERATED_TOKENS_TOTAL, "tokens", "counter", ("sglang:generation_tokens_total",)),
+                S(M.REQUESTS_COMPLETED_TOTAL, "requests", "counter", ("sglang:num_requests_total",)),
+                S(M.KV_CACHE_USED_FRACTION, "fraction", "gauge", ("sglang:token_usage",), combine="mean"),
+                # SGLang reports its radix-cache hit rate as a gauge, not as
+                # hit/query counters, so it cannot be the well-known ratio.
+                S("sglang.cache_hit_rate", "fraction", "gauge", ("sglang:cache_hit_rate",), combine="mean"),
+                S("sglang.spec_accept_length", "tokens/step", "gauge", ("sglang:spec_accept_length",), combine="mean"),
+            ),
+            descriptors=(
+                MetricDescriptor("sglang.cache_hit_rate", "hit", "fraction", 60),
+                MetricDescriptor("sglang.spec_accept_length", "accept", "number", 70),
+            ),
+        )
 
     def version_commands(self) -> dict[str, str]:
         cmds = super().version_commands()

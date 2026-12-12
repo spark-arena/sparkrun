@@ -16,6 +16,7 @@ from sparkrun.core.runtime_metrics import (
     RuntimeMetricsSample,
     RuntimeMetricsSpec,
     RuntimeMetricsReader,
+    effective_descriptors,
 )
 
 
@@ -28,6 +29,17 @@ if TYPE_CHECKING:
 def _positive(name, value):
     if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
         raise ValueError(name + " must be positive and finite")
+
+
+def _decode_payload(spec: RuntimeMetricsSpec, payload: object) -> object:
+    """Hand the decoder its declared payload shape; parsing stays control-side."""
+    if spec.format == "prometheus":
+        from sparkrun.core.prometheus_text import parse_prometheus_text
+
+        if not isinstance(payload, str):
+            raise ValueError("Prometheus metrics must arrive as text")
+        return parse_prometheus_text(payload)
+    return payload
 
 
 class RuntimeMetricsTarget:
@@ -48,7 +60,7 @@ class RuntimeMetricsTarget:
         self._cancel = cancel or threading.Event()
         self._closed = False
         self._lock = threading.Lock()
-        self._history = RuntimeMetricsHistory(spec.ratios if spec else ())
+        self._history = RuntimeMetricsHistory(spec.ratios if spec else (), effective_descriptors(spec))
         self._last_success_at = None
         self._last_success_mono = None
 
@@ -73,6 +85,7 @@ class RuntimeMetricsTarget:
             error_code=code,
             error_message=message[:1024],
             segment=self._history.segment,
+            descriptors=self._history.descriptors,
         )
         self._history.points.append((time.monotonic(), frame))
         return frame
@@ -89,7 +102,7 @@ class RuntimeMetricsTarget:
             response = self._reader.read(timeout=timeout, cancel=cancel)
             if cancel.is_set() or self._closed:
                 return self._failure("cancelled", "cancelled", "Metrics reading cancelled")
-            values = self._spec.decode(response.payload)
+            values = self._spec.decode(_decode_payload(self._spec, response.payload))
             if not isinstance(values, tuple):
                 raise ValueError("Metrics decoder must return a tuple")
             if not isinstance(response.source_id, str) or not response.source_id or not math.isfinite(response.observed_at):

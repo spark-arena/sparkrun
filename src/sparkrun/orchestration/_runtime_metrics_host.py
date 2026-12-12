@@ -107,15 +107,34 @@ def acquire(settings):
     address = "[" + host.strip("[]") + "]" if ":" in host else host
     url = f"http://{address}:{port}{settings['path']}"
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-    with opener.open(urllib.request.Request(url, headers={"Accept": "application/json"}), timeout=remaining()) as response:
+    text_format = settings.get("format", "json") == "prometheus"
+    accept = "text/plain; version=0.0.4" if text_format else "application/json"
+    try:
+        response = opener.open(urllib.request.Request(url, headers={"Accept": accept}), timeout=remaining())
+    except urllib.error.HTTPError as error:
+        # The server answered and has no such endpoint: retrying every interval
+        # cannot help (e.g. SGLang without --enable-metrics).
+        if error.code == 404:
+            raise ReadFailure("unsupported", "metrics_endpoint_not_found") from None
+        # The reader sends no credentials; an API key protecting the endpoint
+        # (llama.cpp guards /metrics with --api-key) will not go away either.
+        if error.code in (401, 403):
+            raise ReadFailure("unsupported", "metrics_auth_required") from None
+        raise
+    with response:
         raw = response.read(4 * 1024 * 1024 + 1)
         if len(raw) > 4 * 1024 * 1024:
             raise ReadFailure("invalid", "metrics_response_too_large")
 
-        def reject_constant(value):
-            raise ValueError("Non-finite JSON constant")
+        if text_format:
+            # Parsed on the control machine; only the bytes travel back.
+            payload = raw.decode("utf-8")
+        else:
 
-        payload = json.loads(raw, parse_constant=reject_constant)
+            def reject_constant(value):
+                raise ValueError("Non-finite JSON constant")
+
+            payload = json.loads(raw, parse_constant=reject_constant)
     if identity() != before:
         raise ReadFailure("unavailable", "serving_identity_changed")
     remaining()

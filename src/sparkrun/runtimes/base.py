@@ -24,6 +24,7 @@ from sparkrun.core.log_source import (
 )
 
 if TYPE_CHECKING:
+    from sparkrun.core.log_vocabulary import LogVocabulary
     from sparkrun.core.runtime_metrics import RuntimeMetricsContext, RuntimeMetricsSpec
     from sparkrun.core.backend_select import BackendBundle
     from sparkrun.core.cluster_manager import ClusterDefinition
@@ -1315,6 +1316,16 @@ class RuntimePlugin(Plugin, ABC):
 
         context and return types are exported through sparkrun.plugins. Runtime
         plugins own metric semantics; the executor owns access to the source.
+        """
+        return None
+
+    def log_vocabulary(self) -> LogVocabulary | None:
+        """Optional description of this runtime's log shapes, for log viewers.
+
+        Rules carry semantic roles (``sparkrun.plugins.LOG_ROLES``), not
+        styles; the frontend owns presentation and the generic vocabulary
+        (levels, numbers, HTTP codes). ``None`` leaves this runtime's lines to
+        that generic vocabulary.
         """
         return None
 

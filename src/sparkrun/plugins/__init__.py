@@ -42,7 +42,7 @@ from sparkrun.core.benchmark_integrations import (
     register_benchmark_integration,
 )
 from sparkrun.core.build_preparation import BuildContext
-from sparkrun.core.cli_registry import CliOptionSpec, register_cli_command, register_cli_options
+from sparkrun.core.cli_registry import CliOptionSpec, cli_context, register_cli_command, register_cli_options
 from sparkrun.core.daemon_registry import DaemonOp, DaemonRoute, register_plugin_daemon_op, register_plugin_daemon_route
 from sparkrun.core.env_templates import env_template_launch_fields, render_env_template, render_launch_env
 from sparkrun.core.features import FeatureFlag
@@ -149,8 +149,12 @@ from sparkrun.confirmation import (
     confirmation_scope,
     request_confirmation,
 )
+from sparkrun.core.prometheus_text import PrometheusPayload, PromSample
+from sparkrun.core.log_vocabulary import LOG_ROLES, LOG_VOCABULARY_API_VERSION, LogRule, LogVocabulary
 from sparkrun.core.runtime_metrics import (
+    DEFAULT_METRIC_DESCRIPTORS,
     RUNTIME_METRICS_API_VERSION,
+    MetricDescriptor,
     RuntimeMetric,
     RuntimeMetricRatio,
     RuntimeMetricsContext,
@@ -160,6 +164,7 @@ from sparkrun.core.runtime_metrics import (
     RuntimeMetricsResponse,
     RuntimeMetricsSample,
     RuntimeMetricsSpec,
+    WellKnownMetrics,
 )
 
 __all__ = [
@@ -184,6 +189,7 @@ __all__ = [
     "ConfirmationRequired",
     "ConfirmationResponse",
     "DEFAULT_MASTER_KEY",
+    "DEFAULT_METRIC_DESCRIPTORS",
     "DEFAULT_PROXY_HOST",
     "DEFAULT_PROXY_PORT",
     "DIAGNOSTICS_API_VERSION",
@@ -221,13 +227,18 @@ __all__ = [
     "ImageDistributionUnsupported",
     "ImagePullRequest",
     "KVCacheStrategy",
+    "LOG_ROLES",
+    "LOG_VOCABULARY_API_VERSION",
     "LaunchAssetPolicy",
     "LifecycleContext",
     "LifecyclePlan",
     "LogResource",
+    "LogRule",
     "LogSourceChanged",
+    "LogVocabulary",
     "MODEL_DISTRIBUTION_API_VERSION",
     "MODEL_PULL_API_VERSION",
+    "MetricDescriptor",
     "ModelArtifactFile",
     "ModelArtifactManifest",
     "ModelCopyRequest",
@@ -244,6 +255,8 @@ __all__ = [
     "PluginDiagnostics",
     "PreparationStep",
     "PreparedExecution",
+    "PromSample",
+    "PrometheusPayload",
     "ProxyModel",
     "RUNTIME_METRICS_API_VERSION",
     "RcclBackend",
@@ -266,8 +279,10 @@ __all__ = [
     "SparkrunContext",
     "Timeline",
     "WORKLOAD_LIFECYCLE_API_VERSION",
+    "WellKnownMetrics",
     "WorkloadLifecycleProvider",
     "application_daemon_registration",
+    "cli_context",
     "confirmation_scope",
     "derive_recipe_fingerprint",
     "enlist_registry_state",

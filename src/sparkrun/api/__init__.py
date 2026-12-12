@@ -116,7 +116,21 @@ from sparkrun.api._intent import IntentMatch, find_running_intent
 from sparkrun.api._jobs import list_jobs
 from sparkrun.api._exec import ExecTarget, open_exec_target
 from sparkrun.api._logs import LogTarget, logs, open_log_target
-from sparkrun.core.log_source import LogResource, LogSourceChanged
+from sparkrun.core.log_source import SCOPE_ALL, SCOPE_HEAD, LogResource, LogSourceChanged, source_sort_key
+from sparkrun.core.log_vocabulary import LOG_ROLES, LOG_VOCABULARY_API_VERSION, LogRule, LogVocabulary
+from sparkrun.api._frontend import (
+    InvalidTarget,
+    MonitorUIUnavailable,
+    describe_untrusted_hooks,
+    get_job,
+    load_recipe,
+    log_vocabularies,
+    resolve_monitor_backend,
+    resolve_target,
+    run_monitor_ui,
+    runtime_display_name,
+    runtime_family,
+)
 from sparkrun.api._materialize import materialize
 from sparkrun.api._models import (
     JobInfo,
@@ -176,7 +190,9 @@ from sparkrun.confirmation import (
     request_confirmation,
 )
 from sparkrun.core.runtime_metrics import (
+    DEFAULT_METRIC_DESCRIPTORS,
     RUNTIME_METRICS_API_VERSION,
+    MetricDescriptor,
     RuntimeMetric,
     RuntimeMetricRatio,
     RuntimeMetricsContext,
@@ -186,6 +202,7 @@ from sparkrun.core.runtime_metrics import (
     RuntimeMetricsResponse,
     RuntimeMetricsSample,
     RuntimeMetricsSpec,
+    WellKnownMetrics,
 )
 
 from sparkrun.api._runtime_metrics import RuntimeMetricsTarget, open_runtime_metrics_target, runtime_metrics
@@ -200,6 +217,9 @@ __all__ = [
     "confirmation_scope",
     "request_confirmation",
     "RUNTIME_METRICS_API_VERSION",
+    "DEFAULT_METRIC_DESCRIPTORS",
+    "MetricDescriptor",
+    "WellKnownMetrics",
     "RuntimeMetric",
     "RuntimeMetricRatio",
     "RuntimeMetricsContext",
@@ -371,12 +391,27 @@ _LAZY_TYPES = {
     "ClusterDefinition": "sparkrun.core.cluster_manager",
     "SchedulingRequest": "sparkrun.core.scheduler",
     "SchedulingResult": "sparkrun.core.scheduler",
+    # Frontend contract (see sparkrun.api._frontend).
+    "HostContext": "sparkrun.core.host_context",
+    "Recipe": "sparkrun.core.recipe",
+    "MonitorFrame": "sparkrun.core.monitoring",
+    "HostActivity": "sparkrun.core.monitoring",
+    "MonitorSample": "sparkrun.core.monitoring",
+    "recipe_matches_query": "sparkrun.core.recipe",
+    "is_local_model_path": "sparkrun.core.recipe",
+    "apply_recipe_overrides": "sparkrun.core.resolve",
+    "check_fit": "sparkrun.models.fit",
 }
 
 if TYPE_CHECKING:
     from sparkrun.core.cluster_manager import ClusterDefinition
     from sparkrun.core.cluster_status import ClusterStatus, GpuOccupancy, HostOccupancy, RunningWorkload
     from sparkrun.core.scheduler import SchedulingRequest, SchedulingResult
+    from sparkrun.core.host_context import HostContext
+    from sparkrun.core.monitoring import HostActivity, MonitorFrame, MonitorSample
+    from sparkrun.core.recipe import Recipe, is_local_model_path, recipe_matches_query
+    from sparkrun.core.resolve import apply_recipe_overrides
+    from sparkrun.models.fit import check_fit
 
 
 def __getattr__(name: str):
@@ -398,4 +433,32 @@ __all__ += [
     "ClusterDefinition",
     "SchedulingRequest",
     "SchedulingResult",
+    # Frontend contract
+    "HostContext",
+    "Recipe",
+    "MonitorFrame",
+    "HostActivity",
+    "MonitorSample",
+    "recipe_matches_query",
+    "is_local_model_path",
+    "apply_recipe_overrides",
+    "check_fit",
+    "SCOPE_ALL",
+    "SCOPE_HEAD",
+    "source_sort_key",
+    "LOG_ROLES",
+    "LOG_VOCABULARY_API_VERSION",
+    "LogRule",
+    "LogVocabulary",
+    "InvalidTarget",
+    "MonitorUIUnavailable",
+    "describe_untrusted_hooks",
+    "get_job",
+    "load_recipe",
+    "log_vocabularies",
+    "resolve_monitor_backend",
+    "resolve_target",
+    "run_monitor_ui",
+    "runtime_display_name",
+    "runtime_family",
 ]

@@ -7,7 +7,6 @@ from sparkrun.core.application_profile import render_identity_text
 import functools
 import logging
 import sys
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import click
@@ -16,7 +15,7 @@ import click.shell_completion  # enables click.shell_completion.CompletionItem i
 if TYPE_CHECKING:
     from sparkrun.core.context import SparkrunContext
     from sparkrun.core.recipe import Recipe
-    from sparkrun.core.cluster_manager import ClusterDefinition, ClusterManager
+    from sparkrun.core.cluster_manager import ClusterDefinition
 
 from scitrera_app_framework.util import ext_parse_bool
 from sparkrun.core.recipe import (
@@ -473,59 +472,7 @@ def _load_recipe(config, recipe_name, resolve=True, retry_after_update=False, of
         sys.exit(1)
 
 
-@dataclass(frozen=True)
-class HostContext:
-    """Resolved hosts, the cluster manager, and the cluster they came from.
-
-    :attr:`cluster_name` is the *effective* cluster: the one named with
-    ``--cluster`` or, when no hosts were supplied explicitly, the default
-    cluster (``sparkrun cluster set-default``) that
-    :func:`sparkrun.core.hosts.resolve_hosts` took the host list from.
-
-    **A command that forwards a resolved host list to an ``api.*`` entry
-    point must pass this name, not the raw ``--cluster`` option.**
-    ``api._resolve.resolve_cluster`` short-circuits to an *anonymous*
-    ``ClusterDefinition`` as soon as an explicit host list is given without a
-    cluster, so ``cluster=None`` silently drops the default cluster's
-    executor pin, ``executor_config`` (incl. ``pid_dir``), ``hosts_hardware``
-    and transport — the sweep then runs against the wrong substrate with no
-    error.
-    """
-
-    host_list: list[str]
-    cluster_mgr: ClusterManager
-    cluster: ResolvedClusterConfig
-    source: str = "config"
-    """Which link of the host-resolution chain supplied :attr:`host_list` —
-    one of ``hosts`` / ``hosts-file`` / ``cluster`` / ``default-cluster`` /
-    ``config``.  Commands report it so a user can tell *what* they are looking
-    at when they named nothing."""
-    cluster_def: ClusterDefinition | None = None
-    """The effective cluster's loaded definition (``None`` when hosts are
-    unattached).  What a launch forwards as ``cluster=``: unlike the name it
-    carries per-host hardware, executor, transport and offline settings, and
-    it is loaded once here instead of by each command."""
-
-    @property
-    def cluster_name(self) -> str | None:
-        """The effective cluster name, or ``None`` when hosts are unattached."""
-        return self.cluster.name or None
-
-    def describe(self) -> str:
-        """One-line "what am I looking at?" banner for command output."""
-        n = "%d host(s)" % len(self.host_list)
-        if self.source == "cluster":
-            return "Cluster: %s — %s" % (self.cluster_name, n)
-        if self.source == "default-cluster":
-            from sparkrun.core.cluster_manager import DEFAULT_CLUSTER_ENV
-
-            origin = "default, from %s" % DEFAULT_CLUSTER_ENV if self.cluster_mgr.default_override() == self.cluster_name else "default"
-            return "Cluster: %s (%s) — %s" % (self.cluster_name, origin, n)
-        if self.source == "hosts":
-            return "Hosts: %s (--hosts)" % n
-        if self.source == "hosts-file":
-            return "Hosts: %s (--hosts-file)" % n
-        return "Hosts: %s (config default_hosts)" % n
+from sparkrun.core.host_context import HostContext  # noqa: E402 — re-exported for CLI modules
 
 
 def _require_cluster(cluster_mgr, cluster_name: str) -> None:
@@ -543,58 +490,24 @@ def _require_cluster(cluster_mgr, cluster_name: str) -> None:
 def resolve_host_context(hosts, hosts_file, cluster_name, config, v=None, sctx: SparkrunContext | None = None) -> HostContext:
     """Resolve hosts *and* the cluster they came from; exit if none are found.
 
-    The full form of :func:`_resolve_hosts_or_exit` — same resolution, but it
-    keeps the :class:`ResolvedClusterConfig` instead of discarding everything
-    but the SSH user.  See :class:`HostContext` for why that matters.
+    The CLI rendering of :func:`sparkrun.core.host_context.resolve_host_context_core`
+    (also behind ``api.resolve_target``): an unknown or unreadable cluster is a
+    usage error, no hosts at all exits 1, and the effective cluster's SSH user
+    is applied to *config* so downstream SSH calls pick it up automatically.
     """
-    from sparkrun.core.hosts import resolve_hosts
+    from sparkrun.core.host_context import ClusterUnreadable, NoHostsResolved, UnknownCluster, resolve_host_context_core
 
     cluster_mgr = _get_cluster_manager(v) if sctx is None else _get_cluster_manager(sctx=sctx)
-    if cluster_name:
-        # resolve_hosts only warns on an unknown name and falls through to the
-        # default cluster, so a typo would silently target a different cluster.
-        _require_cluster(cluster_mgr, cluster_name)
-    # The effective cluster: the named one, else (when no hosts were given) the
-    # default.  ``get_default`` already drops a default naming a deleted
-    # cluster, so one that exists but cannot be read is an error here — not a
-    # silent fall-through to an anonymous host list that loses its user,
-    # executor and transport.
-    explicit_hosts = bool(hosts or hosts_file)
-    effective_name = cluster_name or (None if explicit_hosts else cluster_mgr.get_default())
-    cluster_def = _load_cluster_or_exit(cluster_mgr, effective_name) if effective_name else None
-    host_list = resolve_hosts(
-        hosts=hosts,
-        hosts_file=hosts_file,
-        cluster_name=cluster_name,
-        cluster_manager=cluster_mgr,
-        config_default_hosts=config.default_hosts,
-    )
-    if not host_list:
-        click.echo("Error: No hosts specified. Use --hosts or configure defaults.", err=True)
+    try:
+        context = resolve_host_context_core(hosts, hosts_file, cluster_name, cluster_mgr=cluster_mgr, default_hosts=config.default_hosts)
+    except (UnknownCluster, ClusterUnreadable) as exc:
+        raise click.ClickException(str(exc)) from None
+    except NoHostsResolved as exc:
+        click.echo("Error: %s" % exc, err=True)
         sys.exit(1)
-    # Project the cluster once: its name identifies what the user is looking
-    # at (including the default-cluster fallback), and its SSH user is applied
-    # to *config* so downstream SSH calls pick it up automatically.  Explicit
-    # hosts suppress the cluster's transfer defaults, as resolve_cluster_config
-    # does.
-    if cluster_def is not None:
-        cluster_cfg = ResolvedClusterConfig.from_definition(cluster_def, include_transfer=not explicit_hosts)
-    else:
-        cluster_cfg = ResolvedClusterConfig()
-    if cluster_cfg.user:
-        config.ssh_user = cluster_cfg.user
-
-    if hosts:
-        source = "hosts"
-    elif hosts_file:
-        source = "hosts-file"
-    elif cluster_name:
-        source = "cluster"
-    elif cluster_cfg.name:
-        source = "default-cluster"
-    else:
-        source = "config"
-    return HostContext(host_list=host_list, cluster_mgr=cluster_mgr, cluster=cluster_cfg, source=source, cluster_def=cluster_def)
+    if context.ssh_user:
+        config.ssh_user = context.ssh_user
+    return context
 
 
 def _load_cluster_or_exit(cluster_mgr, name: str) -> ClusterDefinition:
@@ -799,11 +712,8 @@ def authorize_recipe_hooks(recipe, *, trust: bool, dry_run: bool, sctx=None) -> 
             "Recipe '%s' is not from a trusted source and runs hooks (%s), and this session is not interactive. "
             "Audit the recipe, then re-run with --trust." % (label, ", ".join(hooks))
         )
-    from sparkrun.core.launcher import recipe_isolation_overrides
-    from sparkrun.utils.text import format_hook_summary
-
-    summary = format_hook_summary(label, hooks, isolation=recipe_isolation_overrides(recipe))
-    if not confirm_untrusted_hooks(summary):
+    summary = api.describe_untrusted_hooks(recipe, label=label, hooks=hooks, sctx=sctx)
+    if summary is None or not confirm_untrusted_hooks(summary):
         raise click.ClickException("Launch cancelled: the recipe's hooks were not authorized.")
     return True
 

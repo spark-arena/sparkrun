@@ -72,6 +72,80 @@ Use `RuntimeMetricRatio` declarations for ratios of counter deltas; zero
 denominators produce an absent ratio. Ratio units must describe the quantity,
 such as drafts/round rather than a percentage.
 
+### Payload formats
+
+`RuntimeMetricsSpec(format="json")` (the default) hands the decoder the parsed
+JSON document. `format="prometheus"` reads the text exposition format: the host
+reader returns the bytes unparsed and core parses them on the control machine
+into a `PrometheusPayload` (rows of `PromSample(name, labels, value)`, with
+`series()`, `first()`, `total()` and `type_of()` helpers). Non-finite rows are kept,
+and `total()` returns `None` for a series containing one, so a decoder never
+publishes a counter sum that silently lost an engine. A malformed line fails the
+reading as `invalid`.
+
+```python
+from sparkrun.plugins import RuntimeMetric, RuntimeMetricsSpec, WellKnownMetrics
+
+def decode(payload):
+    generated = payload.total("engine:generation_tokens_total")
+    if generated is None:
+        return ()
+    return (RuntimeMetric(WellKnownMetrics.GENERATED_TOKENS_TOTAL, int(generated), "tokens", "counter"),)
+
+def runtime_metrics_spec(self, context):
+    return RuntimeMetricsSpec("/metrics", decode, format="prometheus")
+```
+
+An endpoint that answers 404 (metrics not enabled) or 401/403 (protected by an
+API key; the reader sends no credentials) ends the target as `unsupported`
+with `metrics_endpoint_not_found` / `metrics_auth_required` rather than being
+polled every interval.
+
+### Well-known names and descriptors
+
+Map engine series onto the shared names in `WellKnownMetrics` so every
+frontend can present any runtime without knowing it: `active_requests`,
+`pending_requests`, `requests_completed_total`, `requests_failed_total`,
+`prefill_tokens_total`, `generated_tokens_total`, `kv_cache_used_fraction`
+(0..1), `kv_total_pages` / `kv_free_pages` / `kv_cached_pages`,
+`prefix_cache_hits_total` / `prefix_cache_queries_total`,
+`draft_tokens_accepted_total` / `draft_tokens_proposed_total`, and
+`first_response_median_seconds`. `WellKnownMetrics.PREFIX_CACHE_HIT_RATIO`
+and `DRAFT_ACCEPTANCE_RATIO` are ready-made ratio declarations.
+
+A runtime-specific quantity keeps its own dotted name and declares how it
+should be shown:
+
+```python
+from sparkrun.plugins import MetricDescriptor, RuntimeMetricsSpec
+
+def runtime_metrics_spec(self, context):
+    return RuntimeMetricsSpec(
+        "/metrics?format=json",
+        decode,
+        descriptors=(MetricDescriptor("example.engram_hit_fraction", "e-hit", "fraction", 65),),
+    )
+```
+
+`label` is at most 8 characters; `format` is one of `number`, `count`, `rate`,
+`fraction`, `seconds`, `bytes` (semantic, not a style); lower `priority`
+shows first; `summary=False` keeps a metric out of compact views. Core
+supplies descriptors for the well-known names (and their derived rates); a
+spec's own descriptor for the same name wins. Every frame, including failed
+ones, carries the effective `descriptors`. A metric without a descriptor is
+still delivered and shown by name in detail views.
+
+### Built-in runtimes
+
+| Runtime | Endpoint | Enabled by |
+|---------|----------|------------|
+| vLLM (`vllm-distributed`, `vllm-ray`, `eugr-vllm`) | `/metrics` | always on |
+| SGLang | `/metrics` | `--enable-metrics`; on by default for recipes without `command:` (`-o enable_metrics=false` to disable) |
+| llama.cpp | `/metrics` | `--metrics`; on by default for recipes without `command:` (`-o metrics=false` to disable) |
+
+A `command:` template is rendered as written, so it serves metrics only if it
+includes the flag. TRT-LLM, Atlas and other runtimes declare no spec yet.
+
 Executors can implement `open_runtime_metrics_reader(context, spec, *, cluster,
 ssh_kwargs)`. A reader implements `read(timeout=..., cancel=...)` and `close()`;
 it returns `RuntimeMetricsResponse` with JSON payload, opaque source identity,
