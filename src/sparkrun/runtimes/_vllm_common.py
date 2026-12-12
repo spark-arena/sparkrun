@@ -59,6 +59,43 @@ class VllmRuntimeBase(RuntimePlugin):
     def get_common_env(self):
         return default_env_hf_offline()
 
+    def runtime_metrics_spec(self, context):
+        """vLLM's Prometheus ``/metrics`` (on by default, outside ``--api-key``).
+
+        V1 spellings first, then the V0 names they replaced. Data-parallel
+        engines label their rows by ``engine``; counts add up and KV usage
+        averages across them.
+        """
+        from sparkrun.core.runtime_metrics import WellKnownMetrics as M
+        from sparkrun.runtimes._prometheus_metrics import SeriesMapping as S, prometheus_metrics_spec
+
+        return prometheus_metrics_spec(
+            (
+                S(M.ACTIVE_REQUESTS, "requests", "gauge", ("vllm:num_requests_running",)),
+                S(M.PENDING_REQUESTS, "requests", "gauge", ("vllm:num_requests_waiting",)),
+                S(M.PREFILL_TOKENS_TOTAL, "tokens", "counter", ("vllm:prompt_tokens_total",)),
+                S(M.GENERATED_TOKENS_TOTAL, "tokens", "counter", ("vllm:generation_tokens_total",)),
+                S(M.REQUESTS_COMPLETED_TOTAL, "requests", "counter", ("vllm:request_success_total",)),
+                S(
+                    M.KV_CACHE_USED_FRACTION,
+                    "fraction",
+                    "gauge",
+                    ("vllm:kv_cache_usage_perc", "vllm:gpu_cache_usage_perc"),
+                    combine="mean",
+                ),
+                S(M.PREFIX_CACHE_HITS_TOTAL, "tokens", "counter", ("vllm:prefix_cache_hits_total", "vllm:gpu_prefix_cache_hits_total")),
+                S(
+                    M.PREFIX_CACHE_QUERIES_TOTAL,
+                    "tokens",
+                    "counter",
+                    ("vllm:prefix_cache_queries_total", "vllm:gpu_prefix_cache_queries_total"),
+                ),
+                S(M.DRAFT_TOKENS_ACCEPTED_TOTAL, "tokens", "counter", ("vllm:spec_decode_num_accepted_tokens_total",)),
+                S(M.DRAFT_TOKENS_PROPOSED_TOTAL, "tokens", "counter", ("vllm:spec_decode_num_draft_tokens_total",)),
+            ),
+            ratios=(M.PREFIX_CACHE_HIT_RATIO, M.DRAFT_ACCEPTANCE_RATIO),
+        )
+
     def model_revision_flags(self) -> tuple[str, ...]:
         """vLLM spells the model repo pin ``--revision``.
 

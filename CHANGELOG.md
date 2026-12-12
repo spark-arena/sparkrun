@@ -10,6 +10,20 @@ first tagged release containing them, regardless of their original commit date.
 
 ## [Unreleased]
 
+### Added
+
+- Runtime metrics for vLLM, SGLang and llama.cpp. Their Prometheus `/metrics` is
+  read through the runtime metrics API (`sparkrun metrics`, the daemon stream and
+  the monitor) and mapped onto shared names (`WellKnownMetrics`). A spec may
+  declare `format="prometheus"`; the text is parsed on the control machine.
+  Recipes without a `command:` now serve metrics by default: SGLang adds
+  `--enable-metrics` and llama.cpp `--metrics` (turn off with
+  `-o enable_metrics=false` / `-o metrics=false`).
+- `MetricDescriptor` lets a runtime say how its metrics should be labelled and
+  formatted. Core supplies descriptors for the shared names, and every metrics
+  frame carries the effective set, so frontends render new metrics without a
+  release of their own.
+
 ### Changed
 
 - Every runtime now has a feature flag (`runtime.vllm`, `runtime.sglang`,

@@ -149,8 +149,10 @@ from sparkrun.confirmation import (
     confirmation_scope,
     request_confirmation,
 )
+from sparkrun.core.prometheus_text import PrometheusPayload, PromSample
 from sparkrun.core.runtime_metrics import (
     RUNTIME_METRICS_API_VERSION,
+    MetricDescriptor,
     RuntimeMetric,
     RuntimeMetricRatio,
     RuntimeMetricsContext,
@@ -160,6 +162,7 @@ from sparkrun.core.runtime_metrics import (
     RuntimeMetricsResponse,
     RuntimeMetricsSample,
     RuntimeMetricsSpec,
+    WellKnownMetrics,
 )
 
 __all__ = [
@@ -228,6 +231,7 @@ __all__ = [
     "LogSourceChanged",
     "MODEL_DISTRIBUTION_API_VERSION",
     "MODEL_PULL_API_VERSION",
+    "MetricDescriptor",
     "ModelArtifactFile",
     "ModelArtifactManifest",
     "ModelCopyRequest",
@@ -244,6 +248,8 @@ __all__ = [
     "PluginDiagnostics",
     "PreparationStep",
     "PreparedExecution",
+    "PromSample",
+    "PrometheusPayload",
     "ProxyModel",
     "RUNTIME_METRICS_API_VERSION",
     "RcclBackend",
@@ -266,6 +272,7 @@ __all__ = [
     "SparkrunContext",
     "Timeline",
     "WORKLOAD_LIFECYCLE_API_VERSION",
+    "WellKnownMetrics",
     "WorkloadLifecycleProvider",
     "application_daemon_registration",
     "confirmation_scope",

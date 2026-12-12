@@ -177,6 +177,7 @@ from sparkrun.confirmation import (
 )
 from sparkrun.core.runtime_metrics import (
     RUNTIME_METRICS_API_VERSION,
+    MetricDescriptor,
     RuntimeMetric,
     RuntimeMetricRatio,
     RuntimeMetricsContext,
@@ -186,6 +187,7 @@ from sparkrun.core.runtime_metrics import (
     RuntimeMetricsResponse,
     RuntimeMetricsSample,
     RuntimeMetricsSpec,
+    WellKnownMetrics,
 )
 
 from sparkrun.api._runtime_metrics import RuntimeMetricsTarget, open_runtime_metrics_target, runtime_metrics
@@ -200,6 +202,8 @@ __all__ = [
     "confirmation_scope",
     "request_confirmation",
     "RUNTIME_METRICS_API_VERSION",
+    "MetricDescriptor",
+    "WellKnownMetrics",
     "RuntimeMetric",
     "RuntimeMetricRatio",
     "RuntimeMetricsContext",

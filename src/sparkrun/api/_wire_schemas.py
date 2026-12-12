@@ -37,6 +37,16 @@ _RUNTIME_METRICS_SAMPLE = object_schema(
     },
     required=("workload_id", "runtime", "source_id", "generation", "observed_at", "metrics"),
 )
+_METRIC_DESCRIPTOR = object_schema(
+    {
+        "name": {"type": "string"},
+        "label": {"type": "string"},
+        "format": {"enum": ["number", "count", "rate", "fraction", "seconds", "bytes"]},
+        "priority": {"type": "integer"},
+        "summary": {"type": "boolean"},
+    },
+    required=("name", "label", "format", "priority", "summary"),
+)
 RUNTIME_METRICS_FRAME_SCHEMA = object_schema(
     {
         "state": {"enum": ["ok", "unsupported", "unavailable", "invalid", "stopped", "cancelled"]},
@@ -47,8 +57,9 @@ RUNTIME_METRICS_FRAME_SCHEMA = object_schema(
         "error_code": _nullable_metrics({"type": "string"}),
         "error_message": _nullable_metrics({"type": "string"}),
         "segment": {"type": "integer"},
+        "descriptors": {"type": "array", "items": _METRIC_DESCRIPTOR},
     },
-    required=("state", "sample", "rates", "last_success_at", "sample_age", "error_code", "error_message", "segment"),
+    required=("state", "sample", "rates", "last_success_at", "sample_age", "error_code", "error_message", "segment", "descriptors"),
 )
 
 _REGISTRY_MUTATION_RESULT = {

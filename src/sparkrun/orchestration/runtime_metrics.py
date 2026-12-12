@@ -22,6 +22,7 @@ class HostRuntimeMetricsReader:
             "port": context.port,
             "bind_host": context.bind_host,
             "path": spec.path,
+            "format": spec.format,
             "pid_file": pid_file,
             "owner": get_application_profile().id,
         }
