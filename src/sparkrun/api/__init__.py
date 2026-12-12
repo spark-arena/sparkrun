@@ -190,6 +190,7 @@ from sparkrun.confirmation import (
     request_confirmation,
 )
 from sparkrun.core.runtime_metrics import (
+    DEFAULT_METRIC_DESCRIPTORS,
     RUNTIME_METRICS_API_VERSION,
     MetricDescriptor,
     RuntimeMetric,
@@ -216,6 +217,7 @@ __all__ = [
     "confirmation_scope",
     "request_confirmation",
     "RUNTIME_METRICS_API_VERSION",
+    "DEFAULT_METRIC_DESCRIPTORS",
     "MetricDescriptor",
     "WellKnownMetrics",
     "RuntimeMetric",

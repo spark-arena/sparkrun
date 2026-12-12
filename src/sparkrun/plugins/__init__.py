@@ -152,6 +152,7 @@ from sparkrun.confirmation import (
 from sparkrun.core.prometheus_text import PrometheusPayload, PromSample
 from sparkrun.core.log_vocabulary import LOG_ROLES, LOG_VOCABULARY_API_VERSION, LogRule, LogVocabulary
 from sparkrun.core.runtime_metrics import (
+    DEFAULT_METRIC_DESCRIPTORS,
     RUNTIME_METRICS_API_VERSION,
     MetricDescriptor,
     RuntimeMetric,
@@ -188,6 +189,7 @@ __all__ = [
     "ConfirmationRequired",
     "ConfirmationResponse",
     "DEFAULT_MASTER_KEY",
+    "DEFAULT_METRIC_DESCRIPTORS",
     "DEFAULT_PROXY_HOST",
     "DEFAULT_PROXY_PORT",
     "DIAGNOSTICS_API_VERSION",
