@@ -320,6 +320,16 @@ class TrtllmRuntime(RuntimePlugin):
 
         return yaml.safe_dump(extra, default_flow_style=False)
 
+    def log_vocabulary(self):
+        """TRT-LLM's ``[10/11/2026-08:12:34 UTC] [TRT-LLM] [E] …`` and glog ``E1011 08:12:34.123 …``."""
+        from sparkrun.core.log_vocabulary import LogRule, LogVocabulary
+
+        return LogVocabulary(
+            rules=(LogRule(r"\[TRT-LLM\]", "process"),),
+            signature=r"^\[\d{2}/\d{2}/\d{4}-\d{2}:\d{2}:\d{2} UTC\]|^[IWEF]\d{4} \d{2}:\d{2}:\d{2}\.\d+",
+            aliases=("trt-llm",),
+        )
+
     def version_commands(self) -> dict[str, str]:
         cmds = super().version_commands()
         cmds["trtllm"] = "python3 -c 'import tensorrt_llm; print(tensorrt_llm.__version__)' 2>/dev/null || echo unknown"

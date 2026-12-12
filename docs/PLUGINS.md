@@ -923,7 +923,55 @@ callback is a no-op; a different callback raises `PluginConflictError`.
 Failed plugin loading rolls back its registration. This hook does not replace
 Click commands: registering a command with an existing built-in name still
 leaves the built-in command in place. A plugin can separately expose a shortcut
-such as `sparkrun tui` through `register_cli_command`.
+such as `sparkrun tui` through `register_cli_command`; have it call
+`api.resolve_target(...)` and `api.run_monitor_ui(target, interval=..., backend=...)`,
+which is the path `cluster monitor` takes, so the two cannot target or sample
+differently.
+
+### Frontend contract
+
+A UI plugin (or any other frontend) uses only `sparkrun.api`, never CLI or core
+modules:
+
+| Need | Public API |
+|------|------------|
+| Target hosts like core commands | `resolve_target(hosts, hosts_file, cluster)` → `HostContext` (`host_list`, `cluster_def`, `cluster_name`, `ssh_user`, `source`, `describe()`); raises `InvalidTarget` |
+| Run the registered monitor UI | `run_monitor_ui(target, interval=, backend=)`, `resolve_monitor_backend(backend)`; raises `MonitorUIUnavailable` |
+| Monitoring and log types | `MonitorFrame`, `HostActivity`, `MonitorSample`, `LogLine`, `LogSource`, `SCOPE_ALL`, `SCOPE_HEAD`, `source_sort_key` |
+| Recipes | `search_recipes`, `load_recipe`, `recipe_matches_query`, `apply_recipe_overrides`, `is_local_model_path`, `plan`, `check_fit`, `Recipe` |
+| Consent | `describe_untrusted_hooks(recipe)` (the text `sparkrun run` shows), `untrusted_hooks`, `confirmation_scope` / `ConfirmationBroker` |
+| Jobs and runtimes | `get_job`, `list_jobs`, `runtime_family`, `runtime_display_name` |
+| Runtime presentation | `log_vocabularies()`, runtime metrics frames with `descriptors` |
+
+### Runtime log vocabularies
+
+A runtime describes its log shapes so log viewers color them without knowing the
+runtime. Rules carry semantic roles (`LOG_ROLES`: `process`, `id`, `ok`, `warn`,
+`severe`, `data`, `rate`, `path`, `url`, `prefill`, `decode`, `rank`, `muted`),
+not styles; the frontend owns presentation and the generic vocabulary (levels,
+numbers, HTTP codes). A role a frontend does not know is left unstyled.
+
+```python
+from sparkrun.plugins import LogRule, LogVocabulary
+
+
+def log_vocabulary(self):
+    return LogVocabulary(
+        rules=(
+            LogRule(r"^\[example-launcher\]", "process"),
+            LogRule(r", (stop);", "ok", group=1),
+            LogRule(r", (length);", "warn", group=1),
+            LogRule(r"^example: ", "severe", whole_line=True),
+        ),
+        signature=r"^(?:\[example-launcher\]|serve: )",
+        aliases=("example-engine",),
+    )
+```
+
+Override `RuntimePlugin.log_vocabulary()` with it. `signature` lets a viewer
+recognize the runtime's lines when the workload's runtime is unknown. Use inline
+regex flags (`(?i)`) rather than compile flags. `api.log_vocabularies()` returns
+every enabled runtime's vocabulary keyed by name and alias.
 
 ### Registration and compatibility
 

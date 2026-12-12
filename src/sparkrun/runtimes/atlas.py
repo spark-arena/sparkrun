@@ -633,6 +633,15 @@ class AtlasRuntime(RuntimePlugin):
 
     # --- Version reporting ---
 
+    def log_vocabulary(self):
+        """Atlas's Rust ``env_logger`` / ``tracing`` lines: ``[2026-10-11T08:12:34Z WARN atlas::serve] …``."""
+        from sparkrun.core.log_vocabulary import LogRule, LogVocabulary
+
+        return LogVocabulary(
+            rules=(LogRule(r"\b(?:atlas|tower|axum|hyper|reqwest)(?:::\w+)+\b", "process"),),
+            signature=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z[\s\]]|^\[[\d\-T:.Z]+ [A-Z]+(?: [\w:.]+)?\]",
+        )
+
     def version_commands(self) -> dict[str, str]:
         cmds = super().version_commands()
         # TODO: atlas does not have versions; adjust later

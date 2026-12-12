@@ -59,6 +59,19 @@ class VllmRuntimeBase(RuntimePlugin):
     def get_common_env(self):
         return default_env_hf_offline()
 
+    def log_vocabulary(self):
+        """vLLM's logger format: ``(EngineCore pid=9527) INFO 10-11 08:12:34 [core.py:130] …``."""
+        from sparkrun.core.log_vocabulary import LogRule, LogVocabulary
+
+        return LogVocabulary(
+            rules=(LogRule(r"(?<=\()(?:EngineCore|Worker|APIServer|AsyncLLMEngine)(?:_\d+)?(?=[)\s])", "process"),),
+            signature=(
+                r"^\(?(?:EngineCore|Worker|APIServer|AsyncLLMEngine)[\w_]*[\):]"
+                r"|\b(?:TRACE|DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL) \d\d-\d\d \d\d:\d\d:\d\d \["
+            ),
+            aliases=("vllm",),
+        )
+
     def runtime_metrics_spec(self, context):
         """vLLM's Prometheus ``/metrics`` (on by default, outside ``--api-key``).
 

@@ -150,6 +150,7 @@ from sparkrun.confirmation import (
     request_confirmation,
 )
 from sparkrun.core.prometheus_text import PrometheusPayload, PromSample
+from sparkrun.core.log_vocabulary import LOG_ROLES, LOG_VOCABULARY_API_VERSION, LogRule, LogVocabulary
 from sparkrun.core.runtime_metrics import (
     RUNTIME_METRICS_API_VERSION,
     MetricDescriptor,
@@ -224,11 +225,15 @@ __all__ = [
     "ImageDistributionUnsupported",
     "ImagePullRequest",
     "KVCacheStrategy",
+    "LOG_ROLES",
+    "LOG_VOCABULARY_API_VERSION",
     "LaunchAssetPolicy",
     "LifecycleContext",
     "LifecyclePlan",
     "LogResource",
+    "LogRule",
     "LogSourceChanged",
+    "LogVocabulary",
     "MODEL_DISTRIBUTION_API_VERSION",
     "MODEL_PULL_API_VERSION",
     "MetricDescriptor",

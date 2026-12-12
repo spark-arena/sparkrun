@@ -602,6 +602,12 @@ class SglangRuntime(RuntimePlugin):
 
         return base
 
+    def log_vocabulary(self):
+        """SGLang's ``[2026-10-11 08:12:34 TP0] INFO …`` lines; the generic vocabulary covers the rest."""
+        from sparkrun.core.log_vocabulary import LogVocabulary
+
+        return LogVocabulary(signature=r"^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} TP\d+\]")
+
     def runtime_metrics_spec(self, context):
         """SGLang's Prometheus ``/metrics`` (served with ``--enable-metrics``).
 

@@ -120,6 +120,19 @@ class LlamaCppRuntime(RuntimePlugin):
     def serve_flag_map(self):
         return {**_LLAMA_CPP_FLAG_MAP, **_LLAMA_CPP_BOOL_FLAGS}
 
+    def log_vocabulary(self):
+        """llama.cpp's ``0.00.035.064 I llama_model_load: …`` (common/log: timestamp, level letter)."""
+        from sparkrun.core.log_vocabulary import LogRule, LogVocabulary
+
+        return LogVocabulary(
+            rules=(
+                LogRule(r"\b(?:llama|common|ggml|metal|cuda|vulkan|sycl|tokeniz|model)\w*(?=:)", "process"),
+                LogRule(r"\b\w{2,20}: (\d[\d.]*)", "data", group=1),  # n_ctx: 4096
+            ),
+            signature=r"^(?:\[\d[\d.]*\]\s*|\d[\d.]+\s+)[IWEDC]\s",
+            aliases=("llamacpp",),
+        )
+
     def runtime_metrics_spec(self, context):
         """llama-server's Prometheus ``/metrics`` (served with ``--metrics``).
 

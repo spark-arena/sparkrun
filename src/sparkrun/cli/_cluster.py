@@ -900,10 +900,7 @@ def cluster_monitor(ctx, hosts, hosts_file, cluster_name, dry_run, interval, sim
     host_list = hctx.host_list
     ssh_kwargs = build_ssh_kwargs(config)
 
-    # Resolve monitoring backend
-    if backend is None:
-        backend = config.monitor_backend or "bash"
-    backend = backend.lower()
+    backend = api.resolve_monitor_backend(backend, sctx=_get_context(ctx))
 
     if dry_run:
         click.echo("[dry-run] Would monitor %d host(s) every %ds:" % (len(host_list), interval))
@@ -936,31 +933,19 @@ def cluster_monitor(ctx, hosts, hosts_file, cluster_name, dry_run, interval, sim
         return
 
     # Plugins supply only the interactive UI. Core retains target resolution,
-    # session ownership, and the plain-text/JSON modes.
+    # session ownership, and the plain-text/JSON modes; api.run_monitor_ui is
+    # the same path a plugin's own command (``sparkrun tui``) takes.
     if not simple:
-        from sparkrun.core.monitor_ui import MonitorUIContext, registered_monitor_ui
+        from sparkrun.core.monitor_ui import registered_monitor_ui
 
-        run_ui = registered_monitor_ui()
-        if run_ui is None:
-            try:
-                from sparkrun.cli._monitor_tui import ClusterMonitorApp
-            except ImportError:
-                click.echo("Textual not installed — falling back to simple mode.\n", err=True)
-            else:
-
-                def run_builtin_ui(context: MonitorUIContext) -> None:
-                    ClusterMonitorApp(
-                        context.session,
-                        list(context.hosts),
-                        interval=context.interval,
-                        cache_dir=context.cache_dir,
-                        cluster=context.cluster,
-                        sctx=context.sctx,
-                    ).run()
-
-                run_ui = run_builtin_ui
-
-        if run_ui is not None:
+        if registered_monitor_ui() is not None:
+            api.run_monitor_ui(hctx, interval=interval, backend=backend, sctx=_get_context(ctx))
+            return
+        try:
+            from sparkrun.cli._monitor_tui import ClusterMonitorApp
+        except ImportError:
+            click.echo("Textual not installed — falling back to simple mode.\n", err=True)
+        else:
             # Single source: a LiveMonitorSession combines the substrate's
             # telemetry stream with a background api.status occupancy poll, so
             # the TUI shows local/provider workloads (not just docker).
@@ -973,16 +958,14 @@ def cluster_monitor(ctx, hosts, hosts_file, cluster_name, dry_run, interval, sim
                 sctx=_get_context(ctx),
             )
             try:
-                run_ui(
-                    MonitorUIContext(
-                        session=session,
-                        hosts=tuple(host_list),
-                        interval=interval,
-                        cache_dir=str(config.cache_dir),
-                        cluster=hctx.cluster_name,
-                        sctx=_get_context(ctx),
-                    )
-                )
+                ClusterMonitorApp(
+                    session,
+                    list(host_list),
+                    interval=interval,
+                    cache_dir=str(config.cache_dir),
+                    cluster=hctx.cluster_name,
+                    sctx=_get_context(ctx),
+                ).run()
             finally:
                 session.close()
             return

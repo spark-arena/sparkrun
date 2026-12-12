@@ -23,6 +23,14 @@ first tagged release containing them, regardless of their original commit date.
   formatted. Core supplies descriptors for the shared names, and every metrics
   frame carries the effective set, so frontends render new metrics without a
   release of their own.
+- `RuntimePlugin.log_vocabulary()`: a runtime describes its log shapes as regex
+  rules with semantic roles; `api.log_vocabularies()` collects them. The built-in
+  runtimes declare theirs, so a log viewer plugin needs no per-runtime code.
+- A public frontend contract in `sparkrun.api` for UI plugins: `resolve_target`
+  (the host/cluster resolution core commands use), `run_monitor_ui`,
+  `resolve_monitor_backend`, `load_recipe`, `describe_untrusted_hooks`, `get_job`,
+  `runtime_family` / `runtime_display_name`, and re-exports of the monitoring,
+  log-source and recipe-preview types they need.
 
 ### Changed
 
