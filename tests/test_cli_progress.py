@@ -175,3 +175,99 @@ def test_library_context_does_not_activate_terminal_rendering(monkeypatch, v):
         counter(get_feedback("api.example"), "download", 1)
     assert len(seen) == 1 and seen[0]["current"] == 1
     assert not sctx.operation.observers
+
+
+@pytest.mark.parametrize("status", ["succeeded", "failed", "skipped"])
+@pytest.mark.parametrize("level", ["progress", "error"])
+def test_parent_completion_retires_child_bar_but_keeps_model_download(output, status, level):
+    stream, _ = output
+    seen = []
+    with ProgressDisplay(console=Console(file=stream, force_terminal=True, width=140)) as display:
+        with operation_scope(state=OperationState(events=seen.append, observers=[display])):
+            parent = get_feedback("image-transfer")
+            registry = parent.child()
+            model = get_feedback("model-download")
+            registry.progress("registry download", current=68, unit="bytes", stage="registry")
+            counter(model, "model download", 50)
+            assert len(display._activities) == 2
+            parent.report("image transfer finished", status=status, level=level)
+            assert len(display._activities) == 1
+            assert display._progress.tasks[0].description == "model download"
+            assert display._live
+            # A delayed child update must not resurrect the completed transfer.
+            registry.progress("late registry update", current=69, unit="bytes", stage="registry")
+            assert len(display._activities) == 1
+            model.progress("model verified", status="succeeded")
+            assert not display._live
+    assert "image transfer finished" in stream.getvalue()
+    assert len(seen) == 5  # Display cleanup must not invent child outcomes.
+
+
+def test_completion_follows_nested_parent_links_and_preserves_siblings(output):
+    stream, _ = output
+    with ProgressDisplay(console=Console(file=stream)) as display:
+        with operation_scope(state=OperationState(observers=[display])):
+            parent = get_feedback("transfer")
+            intermediate = parent.child()
+            intermediate.report("preparing", level="info")  # No visible bar.
+            leaf = intermediate.child()
+            sibling = parent.child()
+            counter(leaf, "nested transfer", 10)
+            counter(sibling, "sibling transfer", 20)
+            intermediate.progress("nested work finished", status="succeeded")
+            assert [t.description for t in display._progress.tasks] == ["sibling transfer"]
+            parent.progress("all finished", status="succeeded")
+            assert not display._activities
+
+
+def test_parent_completion_is_scoped_to_its_operation(output):
+    stream, _ = output
+    with ProgressDisplay(console=Console(file=stream)) as display:
+        with operation_scope(state=OperationState(id="first", observers=[display])):
+            first = get_feedback("transfer").child(activity_id="parent")
+            counter(first.child(activity_id="receiver"), "first operation", 10)
+        with operation_scope(state=OperationState(id="second", observers=[display])):
+            second = get_feedback("transfer").child(activity_id="parent")
+            counter(second.child(activity_id="receiver"), "second operation", 20)
+        first.progress("first finished", status="succeeded")
+        assert [t.description for t in display._progress.tasks] == ["second operation"]
+        second.progress("second finished", status="succeeded")
+        assert not display._activities
+
+
+def test_oci_relay_registry_bar_is_gone_before_model_download(output):
+    from sparkrun.plugins.oci_relay.progress import Progress
+
+    stream, _ = output
+    seen = []
+    with ProgressDisplay(console=Console(file=stream, force_terminal=True, width=150)) as display:
+        with operation_scope(state=OperationState(events=seen.append, observers=[display])):
+            relay = Progress("example/image", interval=0)
+            relay.bind({"a": "10.24.68.102", "b": "10.24.68.103"})
+            try:
+                relay.event({"registry_metrics": {"upstream_blob_bytes": 68 * 2**30 // 10}})
+                for identity in ("a", "b"):
+                    relay.event(
+                        {
+                            "receiver_progress": {
+                                identity: {
+                                    "sequence": 1,
+                                    "phase": "transferring",
+                                    "inventory_ready": True,
+                                    "received_bytes": 68,
+                                    "expected_bytes": 100,
+                                }
+                            }
+                        }
+                    )
+                    relay.outcome(identity, {"progress": {"wire_bytes": 68}, "reused_layers": 13}, True)
+                relay.phase("cleaning up transfer resources")
+            finally:
+                relay.close(True, False)
+            assert not display._activities and not display._live
+            model = get_feedback("model-download")
+            counter(model, "Model download on 10.24.68.102", 67)
+            assert len(display._activities) == 1
+            assert display._progress.tasks[0].description == "Model download on 10.24.68.102"
+            assert not any(t.description.startswith("OCI Relay") for t in display._progress.tasks)
+    assert any(e.get("stage") == "complete" and e.get("status") == "succeeded" for e in seen)

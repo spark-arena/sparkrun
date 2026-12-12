@@ -64,6 +64,8 @@ class ProgressDisplay:
         self.clock = clock
         self._lock = threading.RLock()
         self._activities = {}
+        self._parents = {}
+        self._closed = set()
         self._handled = set()
         self._recent = deque()
         self._filters = []
@@ -149,20 +151,64 @@ class ProgressDisplay:
         if len(self._recent) > 512:
             self._handled.discard(self._recent.popleft())
 
+    def _finish(self, key, event):
+        """Retire a completed activity's display subtree, not its siblings.
+
+        A parent need not own a byte bar (OCI Relay's transfer parent does
+        not). Retiring a child row does not manufacture a verified outcome
+        for that child; the producer's events remain the authoritative record.
+        """
+        progress, console = self._progress, self.console
+        if progress is None or console is None:
+            return
+        closing = {key}
+        while children := {child for child, parent in self._parents.items() if parent in closing} - closing:
+            closing.update(children)
+        own_row = key in self._activities
+        for activity_key in closing:
+            activity = self._activities.pop(activity_key, None)
+            if activity is not None:
+                progress.remove_task(activity.task)
+            self._parents.pop(activity_key, None)
+        self._closed.update(closing)
+        if not self._activities and self._live:
+            progress.stop()
+            self._live = False
+        if own_row and event.get("level", "progress") == "progress":
+            if not self._suspended:
+                console.print(event.get("message", "Finished"), markup=False, highlight=False)
+            self._remember(event)
+
     def __call__(self, event):
-        if not self._entered or event.get("type") != "feedback" or event.get("level", "progress") != "progress":
+        if not self._entered or event.get("type") != "feedback":
             return
         with self._lock:
             progress, console = self._progress, self.console
             if progress is None or console is None:
                 return
             key = event.get("operation_id"), event.get("activity_id")
+            parent_id = event.get("parent_id")
+            parent = (key[0], parent_id) if parent_id else None
+            level = event.get("level", "progress")
+            if key in self._closed or parent in self._closed:
+                # Delayed counters/heartbeats must not resurrect a closed row.
+                self._closed.add(key)
+                if level == "progress":
+                    self._remember(event)
+                return
+            if key not in self._parents or parent is not None:
+                self._parents[key] = parent
+            if event.get("status") in {"succeeded", "failed", "skipped"}:
+                self._finish(key, event)
+                return
+            if level != "progress":
+                return
             activity = self._activities.get(key)
             current = event.get("current")
             counted = event.get("unit") == "bytes" and type(current) in (int, float) and math.isfinite(current) and current >= 0
             if not counted and activity is None:
                 return
-            status, stage = event.get("status"), event.get("stage")
+            stage = event.get("stage")
             if stage == "heartbeat":
                 self._remember(event)
                 return
@@ -208,24 +254,15 @@ class ProgressDisplay:
                 eta = max(0, total - current) / speed if total is not None and speed else None
                 progress.update(activity.task, speed_override=speed, eta_override=eta)
             progress.update(activity.task, description=description)
-            terminal = status in {"succeeded", "failed", "skipped"}
             interactive = console.is_terminal and not console.is_dumb_terminal
             if interactive and not self._suspended:
                 if not self._live:
                     progress.start()
                     self._live = True
-                if terminal:
-                    console.print(message, markup=False, highlight=False)
-            elif not self._suspended and (terminal or now - activity.last_print >= self.plain_interval):
+            elif not self._suspended and now - activity.last_print >= self.plain_interval:
                 console.print(message, markup=False, highlight=False)
                 activity.last_print = now
             self._remember(event)
-            if terminal:
-                progress.remove_task(activity.task)
-                del self._activities[key]
-                if not self._activities and self._live:
-                    progress.stop()
-                    self._live = False
 
     @contextmanager
     def suspend(self):
@@ -253,5 +290,7 @@ class ProgressDisplay:
                     handler.removeFilter(filtering)
                 self._filters.clear()
                 self._activities.clear()
+                self._parents.clear()
+                self._closed.clear()
                 self._handled.clear()
                 self._recent.clear()

@@ -83,6 +83,10 @@ The display consumes the existing feedback envelope. Give each concurrent
 activity a stable reporter ID. Exact totals enable percentages and ETA;
 unknown or upper-bound totals remain indeterminate. Publish a terminal status
 after verification, rather than treating the byte total as success.
+The terminal display retires descendant bars when their parent activity ends,
+including parents without a byte counter. This is presentation cleanup, not an
+inferred success or verification event for each child. Unrelated activities in
+the same operation remain visible; delayed updates cannot reopen a closed bar.
 For resumed/cached downloads, an optional monotonically increasing
 `metrics.transferred_bytes` counter lets the display measure throughput without
 counting preexisting bytes. `metrics.progress_label` optionally supplies a
