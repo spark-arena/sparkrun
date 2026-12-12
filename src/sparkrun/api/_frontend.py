@@ -215,6 +215,7 @@ def describe_untrusted_hooks(
     recipe: Recipe,
     *,
     label: str | None = None,
+    hooks: dict[str, Any] | None = None,
     sctx: SparkrunContext | None = None,
 ) -> str | None:
     """The trust prompt ``sparkrun run`` shows for *recipe*, or ``None`` when none is needed.
@@ -222,17 +223,26 @@ def describe_untrusted_hooks(
     Lists the hooks ``api.run`` would refuse without ``RunOptions(trust=True)``
     and the container-isolation overrides that trusting the recipe also
     authorizes. A frontend shows this verbatim so its consent screen says
-    exactly what the CLI's does.
+    exactly what the CLI's does. Pass *hooks* when they were already computed
+    with :func:`untrusted_hooks`, so the text describes what was gated.
     """
+    import logging
+
     from sparkrun.api._run import untrusted_hooks
     from sparkrun.core.launcher import recipe_isolation_overrides
     from sparkrun.utils.text import format_hook_summary
 
-    hooks = untrusted_hooks(recipe, sctx=sctx)
+    if hooks is None:
+        hooks = untrusted_hooks(recipe, sctx=sctx)
     if not hooks:
         return None
     shown: str = label or getattr(recipe, "qualified_name", None) or getattr(recipe, "name", None) or "recipe"
-    return format_hook_summary(shown, hooks, isolation=recipe_isolation_overrides(recipe))
+    try:
+        isolation = recipe_isolation_overrides(recipe)
+    except Exception:  # noqa: BLE001 - disclosure must not break the prompt; say what it could not list
+        logging.getLogger(__name__).debug("Could not list isolation overrides for %s", shown, exc_info=True)
+        isolation = ["Could not list this recipe's container-isolation overrides; trusting it allows any it declares."]
+    return format_hook_summary(shown, hooks, isolation=isolation)
 
 
 def get_job(workload_id: str, *, cache_dir: str | None = None, sctx: SparkrunContext | None = None) -> JobInfo | None:

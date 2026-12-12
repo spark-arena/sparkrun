@@ -935,11 +935,12 @@ modules:
 
 | Need | Public API |
 |------|------------|
+| The command's context | `sparkrun.plugins.cli_context(ctx)` inside a registered Click command |
 | Target hosts like core commands | `resolve_target(hosts, hosts_file, cluster)` → `HostContext` (`host_list`, `cluster_def`, `cluster_name`, `ssh_user`, `source`, `describe()`); raises `InvalidTarget` |
 | Run the registered monitor UI | `run_monitor_ui(target, interval=, backend=)`, `resolve_monitor_backend(backend)`; raises `MonitorUIUnavailable` |
 | Monitoring and log types | `MonitorFrame`, `HostActivity`, `MonitorSample`, `LogLine`, `LogSource`, `SCOPE_ALL`, `SCOPE_HEAD`, `source_sort_key` |
 | Recipes | `search_recipes`, `load_recipe`, `recipe_matches_query`, `apply_recipe_overrides`, `is_local_model_path`, `plan`, `check_fit`, `Recipe` |
-| Consent | `describe_untrusted_hooks(recipe)` (the text `sparkrun run` shows), `untrusted_hooks`, `confirmation_scope` / `ConfirmationBroker` |
+| Consent | `describe_untrusted_hooks(recipe, hooks=)` (the text `sparkrun run` shows), `untrusted_hooks`, `confirmation_scope` / `ConfirmationBroker` (the CLI context carries a terminal prompt handler; a full-screen UI must bind its own) |
 | Jobs and runtimes | `get_job`, `list_jobs`, `runtime_family`, `runtime_display_name` |
 | Runtime presentation | `log_vocabularies()`, runtime metrics frames with `descriptors` |
 

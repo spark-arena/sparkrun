@@ -265,3 +265,32 @@ def test_frontend_symbols_are_exported():
         "JobInfo",
     ):
         assert name in api.__all__ and getattr(api, name) is not None, name
+
+
+def test_describe_untrusted_hooks_uses_given_hooks_and_survives_isolation_errors(sctx, monkeypatch):
+    def broken(recipe):
+        raise RuntimeError("cannot inspect")
+
+    monkeypatch.setattr("sparkrun.core.launcher.recipe_isolation_overrides", broken)
+    text = api.describe_untrusted_hooks(_recipe(), label="r", hooks={"post_exec": ["curl x"]}, sctx=sctx)
+    assert "curl x" in text and "Could not list this recipe's container-isolation overrides" in text
+    assert api.describe_untrusted_hooks(_recipe(), hooks={}, sctx=sctx) is None
+
+
+def test_cli_context_is_the_commands_context():
+    import click
+    from click.testing import CliRunner
+
+    from sparkrun.plugins import cli_context
+
+    seen = []
+
+    @click.command()
+    @click.pass_context
+    def probe(ctx):
+        seen.append(cli_context(ctx))
+        seen.append(cli_context(ctx))
+
+    result = CliRunner().invoke(probe, [])
+    assert result.exit_code == 0, result.output
+    assert seen[0] is seen[1] and hasattr(seen[0], "config")

@@ -42,7 +42,7 @@ from sparkrun.core.benchmark_integrations import (
     register_benchmark_integration,
 )
 from sparkrun.core.build_preparation import BuildContext
-from sparkrun.core.cli_registry import CliOptionSpec, register_cli_command, register_cli_options
+from sparkrun.core.cli_registry import CliOptionSpec, cli_context, register_cli_command, register_cli_options
 from sparkrun.core.daemon_registry import DaemonOp, DaemonRoute, register_plugin_daemon_op, register_plugin_daemon_route
 from sparkrun.core.env_templates import env_template_launch_fields, render_env_template, render_launch_env
 from sparkrun.core.features import FeatureFlag
@@ -280,6 +280,7 @@ __all__ = [
     "WellKnownMetrics",
     "WorkloadLifecycleProvider",
     "application_daemon_registration",
+    "cli_context",
     "confirmation_scope",
     "derive_recipe_fingerprint",
     "enlist_registry_state",
