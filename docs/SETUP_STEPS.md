@@ -438,6 +438,11 @@ validation result. Structured API/JSON results include an optional validation
 hint; the text CLI shows guidance only for warnings and failures. The hint does
 not count as a readiness finding.
 
+The diagnostic container is built and published by
+[sparkrun-rdma-test](https://github.com/spark-arena/sparkrun-rdma-test), which also
+provides its component notices and matching source images. Use `--image` to
+select a different diagnostic image.
+
 `rdma-test` derives **candidate paths** from configured CX7 subnets, then runs
 real transfers to test reachability. By default, it samples an adjacent-host
 chain on each shared subnet. Use `sparkrun setup rdma-test --full` to test every
