@@ -216,7 +216,9 @@ def _shared_run_options(f):
             "offline",
             default=None,
             help="Launch from existing images and models only, with no internet access. The benchmark application runs with "
-            "HF_HUB_OFFLINE=1 and fails if it needs the network. --online overrides a cluster set to offline.",
+            "HF_HUB_OFFLINE=1 on this machine and fails if it needs the network: its tokenizer (the model's, or the "
+            "app's fallback such as gpt2) must already be in this machine's Hugging Face cache, which the launch "
+            "preflight does not check. --online overrides a cluster set to offline.",
         ),
         click.option("--port", type=int, default=None, help="Override serve port"),
         click.option("--profile", default=None, type=PROFILE_NAME, help="Benchmark profile name or file path"),

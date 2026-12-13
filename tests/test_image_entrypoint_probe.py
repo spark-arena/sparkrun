@@ -260,11 +260,51 @@ def test_probe_exception_is_unknown_not_consuming(monkeypatch):
     assert probe_image_entrypoint("img", "h1").verdict == VERDICT_UNKNOWN
 
 
-def test_probe_kill_switch(monkeypatch):
+def test_probe_kill_switch(monkeypatch, caplog):
     calls = _patch_remote(monkeypatch, RemoteResult(host="h1", returncode=0, stdout="SPARKRUN_PROBE=fail", stderr=""))
     monkeypatch.setenv(NO_PROBE_ENV, "1")
-    assert probe_image_entrypoint("img", "h1").verdict == VERDICT_UNKNOWN
+    with caplog.at_level("WARNING"):
+        assert probe_image_entrypoint("img", "h1").verdict == VERDICT_UNKNOWN
     assert not calls, "kill switch must short-circuit before any SSH"
+    assert not [r for r in caplog.records if r.levelname == "WARNING"], "an operator's own opt-out is not news"
+
+
+def test_probe_dispatches_locally_on_a_solo_host(monkeypatch):
+    """The launch runs locally on a solo host, so the probe must too (issue #352)."""
+    calls = _patch_remote(monkeypatch, RemoteResult(host="127.0.0.1", returncode=0, stdout="SPARKRUN_PROBE=pass", stderr=""))
+    probe_image_entrypoint("img", "127.0.0.1")
+    assert calls["kwargs"]["allow_local"] is True
+
+
+def _warnings(caplog):
+    return [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        RemoteResult(host="h1", returncode=255, stdout="", stderr="ssh: connect refused"),
+        RuntimeError("boom"),
+        RemoteResult(host="h1", returncode=0, stdout='SPARKRUN_ENTRYPOINT=["vllm","serve"]\nSPARKRUN_PROBE=unknown', stderr=""),
+    ],
+    ids=["unreachable", "error", "container-would-not-start"],
+)
+def test_unverified_entrypoint_warns_with_the_remedy(monkeypatch, caplog, result):
+    """Fail open, but say so: a consuming ENTRYPOINT otherwise surfaces as a later hook exit 137."""
+    _patch_remote(monkeypatch, result)
+    with caplog.at_level("WARNING"):
+        probe = probe_image_entrypoint("img", "h1")
+    assert probe.verdict == VERDICT_UNKNOWN and not probe.consumes_command
+    (message,) = _warnings(caplog)
+    assert "img" in message and "h1" in message and "entrypoint" in message
+
+
+@pytest.mark.parametrize("stdout", ["SPARKRUN_PROBE=pass", "SPARKRUN_PROBE=absent", "SPARKRUN_PROBE=unknown"])
+def test_verified_or_entrypointless_images_do_not_warn(monkeypatch, caplog, stdout):
+    _patch_remote(monkeypatch, RemoteResult(host="h1", returncode=0, stdout=stdout, stderr=""))
+    with caplog.at_level("WARNING"):
+        probe_image_entrypoint("img", "h1")
+    assert _warnings(caplog) == []
 
 
 # --------------------------------------------------------------------------

@@ -1935,7 +1935,12 @@ auto-clearing: the probe proves clearing *works*, not that it's *harmless*.
 otherwise it would reject the very fix it recommends. One host is probed (the
 verdict is a property of the image; distribution already established it matches
 everywhere), ~0.7s for the passthrough case. Fail-open throughout; kill switch
-`SPARKRUN_NO_IMAGE_PROBE=1`. `entrypoint` is in
+`SPARKRUN_NO_IMAGE_PROBE=1`. Fail-open is not silent: an `unknown` verdict
+(unreachable host, probe error, or a declared ENTRYPOINT whose container would
+not start) logs one warning naming the `entrypoint: ""` remedy, because the
+consuming case otherwise surfaces only as a later hook exit 137. The probe (and
+`verify_host_paths`) pass `allow_local=True`: the launch dispatches locally on a
+solo host, and a host refusing SSH to itself used to skip both checks (#352). `entrypoint` is in
 `core/resolve.py:EXECUTOR_OVERRIDE_KEYS`, which `RunOptions.__post_init__` lifts
 out of `overrides` into `executor_config` — at the API boundary, so `run`,
 `benchmark`, `proxy load`, `export recipe --realize` and library callers all route

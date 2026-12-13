@@ -53,6 +53,15 @@ first tagged release containing them, regardless of their original commit date.
 
 ### Fixed
 
+- The image ENTRYPOINT check now runs on a solo host that refuses SSH to itself,
+  so an image whose entrypoint consumes sparkrun's command (`ENTRYPOINT ["vllm",
+  "serve"]`) is refused before launch instead of dying under the first hook with
+  exit 137. When the check cannot reach a verdict it now warns, naming the
+  `entrypoint: ""` fix; it still never blocks a launch. The pre-placed-weights
+  check had the same gap and is fixed too (#352).
+- A published benchmark recipe now records `-o entrypoint=''` (and the other
+  executor overrides) under `executor_config` instead of `defaults`, where it was
+  reported as an unmapped serve flag and did not reproduce the run (#352).
 - The LiteLLM gateway no longer dies at startup where uv's newest Python is 3.14:
   the pinned release's uvloop cannot import there. The launch now asks uvx for
   Python `>=3.10,<3.14`, using an interpreter already installed when one fits.

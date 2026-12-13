@@ -139,20 +139,46 @@ def probe_image_entrypoint(
         return EntrypointProbe(image=image, host=host, verdict=VERDICT_UNKNOWN)
 
     try:
+        # allow_local: the probe only needs the script's output, and the launch
+        # itself dispatches locally on a solo host. Without it a host that
+        # refuses SSH to itself skipped the probe, and an image whose
+        # ENTRYPOINT consumes sparkrun's command launched anyway (issue #352).
         result = run_remote_script(
             host,
             build_probe_script(image, accel_opts),
             timeout=timeout,
+            allow_local=True,
             **(ssh_kwargs or {}),
         )
     except Exception:
-        logger.debug("Image entrypoint probe errored on %s; skipping", host, exc_info=True)
+        logger.debug("Image entrypoint probe errored on %s", host, exc_info=True)
+        _warn_unverified(image, host, "the probe could not run")
         return EntrypointProbe(image=image, host=host, verdict=VERDICT_UNKNOWN)
 
     if not result.success:
-        logger.debug("Image entrypoint probe failed on %s (rc=%s); skipping", host, result.returncode)
+        logger.debug("Image entrypoint probe failed on %s (rc=%s): %s", host, result.returncode, result.stderr)
+        _warn_unverified(image, host, "the probe could not reach the host (rc=%s)" % result.returncode)
         return EntrypointProbe(image=image, host=host, verdict=VERDICT_UNKNOWN)
 
     verdict, entrypoint = parse_probe_output(result.stdout)
     logger.debug("Image entrypoint probe on %s: image=%s verdict=%s entrypoint=%s", host, image, verdict, entrypoint or "(none)")
+    if verdict == VERDICT_UNKNOWN and entrypoint:
+        _warn_unverified(image, host, "a container could not be started to test ENTRYPOINT %s" % entrypoint)
     return EntrypointProbe(image=image, host=host, verdict=verdict, entrypoint=entrypoint)
+
+
+def _warn_unverified(image: str, host: str, reason: str) -> None:
+    """Say, once per probe, that the launch proceeds without knowing.
+
+    The probe fails open (refusing a launch because we could not tell is
+    worse), but silently: an image whose ENTRYPOINT parses sparkrun's command
+    then dies after startup with nothing pointing at the cause.
+    """
+    logger.warning(
+        "Could not verify the ENTRYPOINT of %s on %s: %s. If the image's entrypoint runs its own program "
+        '(e.g. ENTRYPOINT ["vllm", "serve"]), the workload exits right after starting; clear it with '
+        "executor_config: {entrypoint: \"\"} or -o entrypoint=''.",
+        image,
+        host,
+        reason,
+    )

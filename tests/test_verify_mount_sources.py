@@ -39,6 +39,13 @@ def test_verify_host_paths_reports_only_missing(monkeypatch):
     assert missing == {"host-a": ["/nfs/models/qwen3"]}
 
 
+def test_verify_host_paths_dispatches_locally(monkeypatch):
+    """A solo host refusing SSH to itself must still be checked (issue #352)."""
+    captured = _patch_parallel(monkeypatch, {"127.0.0.1": (0, "")})
+    verify_host_paths(["127.0.0.1"], ["/m"])
+    assert captured["kw"]["allow_local"] is True
+
+
 def test_verify_host_paths_all_present_is_empty(monkeypatch):
     _patch_parallel(monkeypatch, {"host-a": (0, ""), "host-b": (0, "")})
     assert verify_host_paths(["host-a", "host-b"], ["/m"]) == {}

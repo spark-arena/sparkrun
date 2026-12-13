@@ -618,7 +618,13 @@ class BenchmarkExecution:
         if not isinstance(declared, str):
             raise ValueError("Benchmark recipe export must return text when no path is supplied")
         declared_text = portable_recipe_text(public_recipe_text(declared))
-        effective = recipe.to_dict(overrides=overrides, effective=True)
+        # Executor keys (`-o entrypoint=''`) belong in executor_config: baked
+        # into defaults they read as unmapped serve flags and the published
+        # recipe no longer reproduces the run (issue #352).
+        from sparkrun.core.resolve import split_executor_overrides
+
+        serve_overrides, executor_overrides = split_executor_overrides(overrides)
+        effective = recipe.to_dict(overrides=serve_overrides, executor_overrides=executor_overrides, effective=True)
         # None is explicit unknown here; Recipe.export(None) would reuse the declaration.
         effective["container"] = recipe_container
         text = portable_recipe_text(public_recipe_text(yaml.safe_dump(effective, sort_keys=False)))

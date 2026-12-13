@@ -1100,6 +1100,9 @@ def verify_host_paths(
         ssh_options=ssh_kwargs.get("ssh_options"),
         timeout=ssh_kwargs.get("timeout", 15),
         quiet=True,
+        # The launch dispatches locally on a solo host; so must the check, or a
+        # host refusing SSH to itself skips it (the #352 ENTRYPOINT probe gap).
+        allow_local=True,
     )
 
     requested_set = set(requested)

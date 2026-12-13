@@ -337,6 +337,29 @@ def test_published_recipe_omits_host_specific_executor_settings():
     assert meta["recipe"]["effective_hash"] == hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def test_published_recipe_puts_executor_overrides_in_executor_config():
+    """`-o entrypoint=''` belongs in executor_config, not defaults (issue #352).
+
+    Baked into defaults it reads as an unmapped serve flag, and the published
+    recipe no longer reproduces the run.
+    """
+    import yaml
+
+    from sparkrun.core.recipe import Recipe
+    from sparkrun.core.validation import validate_recipe
+
+    recipe = _rich_recipe({})
+    result = _make_bench_result_with_launch(recipe, ("myimage:latest", False))
+    result.launch_result.overrides = {"entrypoint": "", "gpu_memory_utilization": 0.8}
+    published = yaml.safe_load(result.generate_metadata()["recipe"]["text"])
+
+    assert published["executor_config"] == {"entrypoint": ""}
+    assert "entrypoint" not in published.get("defaults", {})
+    assert published["defaults"]["gpu_memory_utilization"] == 0.8
+    codes = {issue.code for issue in validate_recipe(Recipe(published))}
+    assert "unmapped-config-key" not in codes
+
+
 def test_published_recipe_without_executor_settings_is_unchanged():
     """Recipes that declare no executor settings keep the text and hashes they had before."""
     from sparkrun.benchmarking.metadata import public_recipe_text
