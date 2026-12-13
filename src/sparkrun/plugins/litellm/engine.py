@@ -72,6 +72,13 @@ BALANCER_MODULE_FILE = "sparkrun_balancer.py"
 #: callback entirely, so a configured strategy is replaced with this one.
 BALANCING_ROUTING_STRATEGY = "simple-shuffle"
 
+#: Interpreters the pinned LiteLLM runs on.  uvx otherwise picks the newest
+#: Python uv has, and the uvloop that litellm[proxy]==1.82.6 resolves cannot
+#: import on 3.14 (``BaseDefaultEventLoopPolicy`` is gone), so the gateway
+#: died at startup.  A range rather than one version uses whatever compatible
+#: interpreter is already installed, so an offline host needs no download.
+LITELLM_PYTHON = ">=3.10,<3.14"
+
 #: How long a restart routed through a systemd unit waits for the unit's new
 #: foreground process to record its gateway (it runs a discovery sweep first).
 UNIT_RESTART_TIMEOUT = 120.0
@@ -411,6 +418,14 @@ class ProxyEngine(GatewaySupervisor):
 
     log_name = "litellm.log"
 
+    #: LiteLLM applies a model-set change only by restarting, so it runs behind
+    #: the supervisor's relay and a change never closes the port (issue #342).
+    restart_handoff = True
+
+    #: Unauthenticated, and answered only once uvicorn has finished startup
+    #: (which loads the config) and bound the port.
+    handoff_health_path = "/health/liveliness"
+
     def __init__(
         self,
         host: str = DEFAULT_PROXY_HOST,
@@ -509,6 +524,28 @@ class ProxyEngine(GatewaySupervisor):
         # A fresh start retries a config an earlier restart had to roll back.
         self._rejected_config_path.unlink(missing_ok=True)
 
+        if self.handoff_enabled():
+            if config_path is not None:
+                self.config_path = Path(config_path)
+            if not foreground:
+                # The relay needs a process that outlives this command.
+                return self.start_detached_supervisor(autodiscover_kwargs)
+            proc = self._start_behind_relay()
+            if proc is None:
+                return 1
+            try:
+                self._save_state(proc.pid)
+                if autodiscover_kwargs:
+                    self._start_autodiscover_or_abort(proc.pid, autodiscover_kwargs, child=proc)
+            except BaseException:
+                # Never leave the port bound and a gateway behind it with no
+                # loop supervising them (a daemon worker outlives this call).
+                self._close_relay()
+                if proc.poll() is None:
+                    self._terminate_gateway(proc.pid, proc)
+                raise
+            return self.supervise_foreground(proc)
+
         if foreground:
             proc = subprocess.Popen(cmd, env=env)
             self._save_state(proc.pid)
@@ -543,6 +580,7 @@ class ProxyEngine(GatewaySupervisor):
         except BaseException:
             logger.error("Auto-discover could not start; stopping the gateway just started (PID %d)", pid)
             self.stop()
+            self._close_relay()
             if child is not None:
                 try:
                     child.wait(timeout=10)
@@ -553,8 +591,12 @@ class ProxyEngine(GatewaySupervisor):
         if ad_pid:
             self.update_autodiscover_pid(ad_pid)
 
-    def _build_command(self, config_path: Path | None = None) -> list[str] | None:
-        """Build the ``uvx litellm`` argv. Returns None when uvx is missing."""
+    def _build_command(self, config_path: Path | None = None, *, bind: tuple[str, int] | None = None) -> list[str] | None:
+        """Build the ``uvx litellm`` argv. Returns None when uvx is missing.
+
+        *bind* overrides the configured host and port (a relay-fronted gateway
+        listens on a private loopback port).
+        """
         uvx = shutil.which("uvx")
         if not uvx:
             logger.error("uvx not found on PATH. Install uv: https://docs.astral.sh/uv/getting-started/installation/")
@@ -565,15 +607,17 @@ class ProxyEngine(GatewaySupervisor):
 
         return [
             uvx,
+            "--python",
+            LITELLM_PYTHON,
             "--from",
             "litellm[proxy]==1.82.6",
             "litellm",
             "--config",
             str(config_path),
             "--host",
-            self.host,
+            bind[0] if bind else self.host,
             "--port",
-            str(self.port),
+            str(bind[1] if bind else self.port),
         ]
 
     def _build_env(self) -> dict[str, str]:
@@ -793,17 +837,24 @@ class ProxyEngine(GatewaySupervisor):
 
             request = uuid.uuid4().hex
             self._mark_state(restart_requested=request)
-            deadline = time.monotonic() + RESTART_EXIT_TIMEOUT + 30
+            deadline = time.monotonic() + self._restart_request_timeout(state)
             while time.monotonic() < deadline:
                 current = self.get_state() or {}
                 if not current or current.get("stop_requested"):
                     return None
-                if current.get("restart_completed") == request:
-                    if current.get("restart_error"):
-                        raise ProxyRestartError(current["restart_error"])
+                results = current.get("restart_results") or {}
+                if request in results or current.get("restart_completed") == request:
+                    error = results.get(request) if request in results else current.get("restart_error")
+                    if error:
+                        raise ProxyRestartError(error)
                     return current.get("pid")
                 time.sleep(0.1)
             raise ProxyRestartError("Gateway supervisor restart timed out; inspect proxy status before retrying")
+        if self._relay is not None:
+            # This process owns the public port: replace the gateway behind it
+            # rather than stopping it (and never through the unit, whose
+            # restart would take the relay down with it).
+            return self._handoff_restart()
         supervisor = state.get("supervisor") or None
         if supervisor and os.environ.get(SUPERVISOR_ENV) != _supervisor_value(supervisor):
             pid = self._restart_through_unit(supervisor)
@@ -887,6 +938,20 @@ class ProxyEngine(GatewaySupervisor):
         logger.info("Proxy restarted (PID %d) on %s:%d", pid, self.host, self.port)
         return pid
 
+    def _restart_request_timeout(self, state: dict[str, Any]) -> float:
+        """How long a restart handed to the supervisor may take to be answered.
+
+        Under the relay that is a whole new gateway's startup (twice, with the
+        retry) plus a request possibly queued behind another; a fixed 45s
+        reported a restart that later succeeded as a failure.
+        """
+        from sparkrun.proxy._supervisor import HANDOFF_READY_TIMEOUT, _handoff_timeout
+
+        if state.get("handoff") == "relay":
+            ready = _handoff_timeout(self.handoff_settings(), "ready_timeout_s", HANDOFF_READY_TIMEOUT)
+            return ready * 4 + 60
+        return RESTART_EXIT_TIMEOUT + 30
+
     def _restart_outcome(self, instance: Any, *, signalled: bool) -> str:
         """Decide, once the old gateway is gone, whether to start its replacement.
 
@@ -936,13 +1001,52 @@ class ProxyEngine(GatewaySupervisor):
         except OSError:
             return False
 
-    def _relaunch_previous_config(self, cmd: list[str], env: dict[str, str]) -> int | None:
-        """Restore the config the failed restart replaced and launch it once.
+    def handoff_settings(self) -> dict[str, Any]:
+        """``gateways.litellm.handoff`` from proxy.yaml (``relay`` unless set)."""
+        from sparkrun.proxy._supervisor import normalize_handoff_settings
 
-        The old gateway is already gone when this runs, so this is what keeps
-        a config the gateway rejects from leaving the port unserved.  The
-        stashed config is consumed either way: a stale one must never be
-        restored by a later, unrelated restart.
+        try:
+            from sparkrun.proxy.config import ProxyConfig
+
+            value = ProxyConfig().gateway_settings(self.gateway_name).get("handoff")
+        except Exception:
+            logger.debug("Could not read the configured gateway handoff", exc_info=True)
+            return {}
+        return normalize_handoff_settings(value)
+
+    def _handoff_command(self, port: int) -> list[str] | None:
+        return self._build_command(self.config_path, bind=("127.0.0.1", port))
+
+    def _handoff_env(self) -> dict[str, str]:
+        return self._build_env()
+
+    def _handoff_rejected(self) -> None:
+        """Put back the config the still-serving gateway runs, and remember the rejected one."""
+        if self._restore_previous_config() is None:
+            logger.warning("No previous proxy config to restore; %s describes a config the gateway rejected", self.config_path)
+
+    def _handoff_committed(self) -> None:
+        """The new config serves: neither the stash nor a rejection still applies."""
+        self._previous_config_path.unlink(missing_ok=True)
+        self._rejected_config_path.unlink(missing_ok=True)
+
+    def _supervisor_spec(self) -> dict[str, Any]:
+        return {
+            "host": self.host,
+            "port": self.port,
+            "master_key": self.master_key,
+            "host_configured": self.host_configured,
+            "state_dir": str(self.state_dir),
+            "config_path": str(self.config_path),
+        }
+
+    def _restore_previous_config(self) -> dict[str, Any] | None:
+        """Restore the stashed config a failed restart replaced; None when there is none.
+
+        Records the rejected config's digest first, or every auto-discover
+        sweep would see the restored config differ from the desired one and
+        try it again.  The stash is consumed either way: a stale one must
+        never be restored by a later, unrelated restart.
         """
         path = self._previous_config_path
         try:
@@ -956,15 +1060,23 @@ class ProxyEngine(GatewaySupervisor):
             path.unlink(missing_ok=True)
         if not isinstance(previous, dict) or not previous.get("model_list"):
             return None
-        logger.warning("Replacement gateway failed to start; relaunching with the previous config")
-        # Remember what was rejected, or every auto-discover sweep would see the
-        # restored config differ from the desired one and take the healthy
-        # gateway down to try it again.
         try:
             atomic_private_write(self._rejected_config_path, _config_digest(self._load_current_config()))
         except OSError as exc:
             logger.debug("Could not record the rejected proxy config: %s", exc)
         write_config(previous, self.config_path)
+        return previous
+
+    def _relaunch_previous_config(self, cmd: list[str], env: dict[str, str]) -> int | None:
+        """Restore the config the failed restart replaced and launch it once.
+
+        The old gateway is already gone when this runs (the restart without
+        the relay), so this is what keeps a config the gateway rejects from
+        leaving the port unserved.
+        """
+        if self._restore_previous_config() is None:
+            return None
+        logger.warning("Replacement gateway failed to start; relaunching with the previous config")
         pid = self._launch_background(cmd, env)
         if pid is not None:
             self.restart_rolled_back = True

@@ -297,6 +297,97 @@ def _boot_id() -> str | None:
         return None
 
 
+#: How long a relay-fronted replacement may take to answer its health path
+#: (covers uvx resolving the pinned package and LiteLLM's import + startup).
+HANDOFF_READY_TIMEOUT = 180.0
+
+#: How long the old gateway may keep serving its in-flight requests after a
+#: handoff before it is killed.  Generous because a long generation streams
+#: for minutes; overridable per gateway (``drain_timeout_s``).
+HANDOFF_DRAIN_TIMEOUT = 300.0
+
+#: Interval between health polls while a gateway starts.
+HANDOFF_POLL_INTERVAL = 0.5
+
+#: Recent restart-request results kept in the state record, so a requester
+#: whose answer was followed by another request's still finds it.
+RESTART_RESULTS_KEPT = 8
+
+#: The restart_requested handshake survives a replacement's commit: a request
+#: that arrived mid-restart must still be served.
+_RESTART_HANDSHAKE_KEYS = ("restart_requested", "restart_completed", "restart_error", "restart_results")
+
+#: Environment override for every gateway's handoff mode (``relay`` /
+#: ``restart``), above ``gateways.<name>.handoff``.
+HANDOFF_ENV = "SPARKRUN_GATEWAY_HANDOFF"
+
+#: How long a starting supervisor waits for the public port to come free
+#: (a supervisor being replaced may spend RESTART_EXIT_TIMEOUT stopping a
+#: gateway before it releases it).
+RELAY_BIND_WAIT = 30.0
+
+
+def _handoff_mode(settings: dict[str, Any]) -> str:
+    """``relay`` (default) or ``restart``, from a gateway's ``handoff`` setting."""
+    mode = str(settings.get("mode") or "relay").strip().lower()
+    if mode not in ("relay", "restart"):
+        logger.warning("Unknown gateway handoff mode %r; using relay", mode)
+        return "relay"
+    return mode
+
+
+def _handoff_timeout(settings: dict[str, Any], key: str, default: float) -> float:
+    value = settings.get(key)
+    if value is None:
+        return default
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        logger.warning("Ignoring invalid gateway handoff %s=%r", key, value)
+        return default
+    return seconds if seconds > 0 else default
+
+
+def _stop_process(proc: subprocess.Popen, timeout: float | None = None) -> None:
+    """SIGTERM a process we spawned, SIGKILL after *timeout*; never a raw PID.
+
+    Going through the ``Popen`` (not ``os.kill``) means a process another
+    thread already reaped is never signalled by a recycled PID.
+    """
+    if proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=RESTART_EXIT_TIMEOUT if timeout is None else timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            logger.error("Gateway PID %d survived SIGKILL", proc.pid)
+    except OSError as exc:
+        logger.warning("Could not stop PID %d: %s", proc.pid, exc)
+
+
+def _log_tail(path: Path, size: int = 2000) -> str:
+    try:
+        return "--- %s ---\n%s\n" % (path.name, path.read_text()[-size:])
+    except OSError:
+        return ""
+
+
+def normalize_handoff_settings(value: Any) -> dict[str, Any]:
+    """Read a ``gateways.<name>.handoff`` value: a mode string or a mapping."""
+    if value is None:
+        return {}
+    if isinstance(value, str):
+        return {"mode": value}
+    if isinstance(value, dict):
+        return dict(value)
+    logger.warning("Ignoring gateway handoff setting of type %s", type(value).__name__)
+    return {}
+
+
 def _restart_pending(state: dict | None) -> bool:
     """Whether *state* records a managed restart that is still going to resolve.
 
@@ -485,6 +576,21 @@ class GatewaySupervisor(GatewayState):
     #: so the change it was applying did not land.
     restart_rolled_back = False
 
+    #: Whether this gateway applies changes by restarting and can therefore be
+    #: fronted by the supervisor's relay, so a restart never closes the public
+    #: port (issue #342).  A gateway declaring it implements
+    #: :meth:`_handoff_command` and sets :attr:`handoff_health_path`.  False
+    #: for gateways that reconcile in place and bind the port themselves.
+    restart_handoff = False
+
+    #: Path polled on a relay-fronted gateway's private port; a 2xx means it
+    #: has finished starting and may receive traffic.
+    handoff_health_path: str | None = None
+
+    #: The sparkrun configuration the starting command used, handed to a
+    #: detached supervisor so it resolves the same application.
+    application_config_path: str | Path | None = None
+
     #: Bind settings every gateway carries; subclass ``__init__`` sets them.
     host = ""
     port = 0
@@ -509,6 +615,16 @@ class GatewaySupervisor(GatewayState):
         # reap it.  None when the running gateway belongs to another process
         # (the usual case for the CLI talking to a daemonized gateway).
         self._proc: subprocess.Popen | None = None
+        # Set only in the process supervising a relay-fronted gateway.
+        self._relay: Any = None
+        self._handoff_backend_port: int | None = None
+        self._draining: list[subprocess.Popen] = []
+        # A gateway being started behind the relay, so an interrupted start or
+        # handoff stops it instead of orphaning it on its private port.
+        self._starting: subprocess.Popen | None = None
+        # Detached supervisor only: each gateway generation gets its own
+        # rotated log instead of inheriting one stream for the supervisor's life.
+        self._gateway_log_files = False
 
     # -- Configuration ------------------------------------------------------
 
@@ -665,6 +781,11 @@ class GatewaySupervisor(GatewayState):
     def log_path(self) -> Path:
         return self.state_dir / self.log_name
 
+    @property
+    def supervisor_log_path(self) -> Path:
+        """The detached supervisor's own output (the gateway's is :attr:`log_path`)."""
+        return self.state_dir / "supervisor.log"
+
     def _launch_background(self, cmd: list[str], env: dict[str, str]) -> int | None:
         """Spawn the gateway detached and confirm it survived startup.
 
@@ -735,6 +856,360 @@ class GatewaySupervisor(GatewayState):
             return True
         return _wait_for_exit(pid, timeout)
 
+    # -- Make-before-break restarts (relay handoff) --------------------------
+
+    def handoff_settings(self) -> dict[str, Any]:
+        """Operator settings for the relay handoff (``gateways.<name>.handoff``).
+
+        Accepts ``relay`` / ``restart`` or a mapping with ``mode``,
+        ``ready_timeout_s`` and ``drain_timeout_s``.  Gateways read their own
+        settings namespace; the base has none.
+        """
+        return {}
+
+    def handoff_enabled(self) -> bool:
+        """Whether this gateway runs behind the supervisor's relay.
+
+        :data:`HANDOFF_ENV` beats ``proxy.yaml``; it reaches child processes
+        (the detached supervisor, a daemon worker), which a setting read in one
+        process would not.
+        """
+        if not self.restart_handoff:
+            return False
+        override = os.environ.get(HANDOFF_ENV, "").strip()
+        settings = {"mode": override} if override else self.handoff_settings()
+        return _handoff_mode(settings) == "relay"
+
+    def _handoff_command(self, port: int) -> list[str] | None:
+        """Argv that serves this gateway on ``127.0.0.1:<port>``; None when unavailable."""
+        raise NotImplementedError("%s declares restart_handoff without _handoff_command" % type(self).__name__)
+
+    def _handoff_env(self) -> dict[str, str]:
+        """Environment for a relay-fronted gateway (the caller's by default)."""
+        return dict(os.environ)
+
+    def _handoff_rejected(self) -> None:
+        """Hook: a replacement never became ready and the old gateway keeps serving.
+
+        A gateway whose config was rewritten for the change restores what the
+        old gateway is running, so the files on disk keep describing it.
+        """
+
+    def _handoff_committed(self) -> None:
+        """Hook: a replacement is serving; drop bookkeeping kept for a rollback."""
+
+    def _spawn_backend(self, port: int) -> subprocess.Popen | None:
+        cmd = self._handoff_command(port)
+        if cmd is None:
+            return None
+        log_file = None
+        try:
+            if self._gateway_log_files:
+                # Rotated per generation, as each restart did before the relay
+                # (#343): one file for the supervisor's life would grow forever.
+                _rotate_outgoing_log(self.log_path)
+                log_file = open(self.log_path, "w")
+            # Otherwise output goes wherever the supervisor's does (the journal
+            # under a unit, the terminal for --foreground).
+            return subprocess.Popen(cmd, env=self._handoff_env(), stdout=log_file, stderr=subprocess.STDOUT if log_file else None)
+        except OSError:
+            logger.error("Failed to spawn gateway process", exc_info=True)
+            return None
+        finally:
+            if log_file is not None:
+                log_file.close()
+
+    def _await_backend_ready(self, proc: subprocess.Popen, port: int, timeout: float, *, abort=None) -> bool:
+        """Poll the gateway's health path on its private port until it answers.
+
+        False when it exits, the timeout passes, or *abort* returns True.
+        """
+        import urllib.error
+        import urllib.request
+
+        url = "http://127.0.0.1:%d%s" % (port, self.handoff_health_path or "/")
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                logger.error("Gateway exited during startup (code %s)", proc.returncode)
+                return False
+            if abort is not None and abort():
+                return False
+            try:
+                with urllib.request.urlopen(url, timeout=2) as response:
+                    if 200 <= response.status < 300:
+                        return True
+            except (urllib.error.URLError, OSError, ValueError) as exc:
+                # Not listening yet: startup is exactly what this waits out.
+                logger.debug("Gateway on port %d not ready yet: %s", port, exc)
+            time.sleep(HANDOFF_POLL_INTERVAL)
+        logger.error("Gateway did not answer %s within %.0fs", url, timeout)
+        return False
+
+    def _start_relay_backend(self, *, abort=None) -> tuple[subprocess.Popen, int] | None:
+        """Start a gateway on a fresh private port and wait until it is ready.
+
+        A gateway that exits during startup is retried once on another port,
+        since the free-port pick is racy by nature.
+        """
+        from sparkrun.proxy._relay import free_loopback_port
+
+        timeout = _handoff_timeout(self.handoff_settings(), "ready_timeout_s", HANDOFF_READY_TIMEOUT)
+        for attempt in range(2):
+            port = free_loopback_port()
+            proc = self._spawn_backend(port)
+            if proc is None:
+                return None
+            self._starting = proc
+            try:
+                ready = self._await_backend_ready(proc, port, timeout, abort=abort)
+            except BaseException:
+                _stop_process(proc)
+                raise
+            finally:
+                self._starting = None
+            if ready:
+                return proc, port
+            exited = proc.poll() is not None
+            _stop_process(proc)
+            if not exited or attempt or (abort is not None and abort()):
+                return None
+            logger.warning("Retrying gateway startup on another private port")
+        return None
+
+    def _start_behind_relay(self) -> subprocess.Popen | None:
+        """Bind the public port, then start the first gateway behind it.
+
+        Returns the gateway process, or None (nothing left running).
+        """
+        from sparkrun.proxy._relay import TcpRelay
+
+        relay = TcpRelay(self.host, self.port)
+        # A supervisor being replaced (`proxy start --restart`) releases the
+        # port during its shutdown, just after its gateway has exited.
+        deadline = time.monotonic() + RELAY_BIND_WAIT
+        while True:
+            try:
+                relay.bind()
+                break
+            except OSError as exc:
+                if time.monotonic() >= deadline:
+                    logger.error("Cannot listen on %s:%d: %s", self.host, self.port, exc)
+                    return None
+                time.sleep(HANDOFF_POLL_INTERVAL)
+        started = self._start_relay_backend()
+        if started is None:
+            relay.close()
+            return None
+        proc, port = started
+        try:
+            relay.start(("127.0.0.1", port))
+        except RuntimeError:
+            logger.error("Gateway relay failed to start", exc_info=True)
+            _stop_process(proc)
+            relay.close()
+            return None
+        self._relay = relay
+        self._handoff_backend_port = port
+        self._proc = proc
+        logger.info("Gateway serving on %s:%d through the relay (private port %d)", self.host, self.port, port)
+        return proc
+
+    def _handoff_restart(self) -> int | None:
+        """Replace the relay-fronted gateway without closing the public port.
+
+        Runs in the supervising process.  The replacement starts beside the
+        old gateway and is checked on its private port; only once it answers
+        is it recorded and given new connections.  The old one then drains:
+        what it is already serving finishes there.  A replacement that never
+        answers is discarded and the old gateway simply keeps serving.
+
+        Returns:
+            The serving gateway's PID (the old one when the change was
+            rejected, with :attr:`restart_rolled_back` set), or None when a
+            stop arrived.
+        """
+        from sparkrun.core.process_identity import process_identity
+
+        self.restart_rolled_back = False
+        state = self.get_state() or {}
+        instance = state.get("instance_id")
+        old = self._proc
+        serving_port = self._handoff_backend_port
+        self._mark_state(restarting=True, restarter=process_identity())
+
+        def stopped() -> bool:
+            from sparkrun.core.operation import CURRENT
+
+            operation = CURRENT.get()
+            if operation is not None and operation.cancel.is_set():
+                return True  # the daemon cancelled the service running this supervisor
+            current = self.get_state()
+            return bool(current and current.get("stop_requested"))
+
+        try:
+            started = self._start_relay_backend(abort=stopped)
+        except BaseException:
+            # Interrupted mid-handoff: the old gateway still serves, and a
+            # `restarting` record would make cleanup leave it behind.
+            self._mark_state(restarting=False)
+            raise
+        if started is None:
+            self._mark_state(restarting=False)
+            if stopped():
+                logger.info("Proxy stop requested during restart; not switching to a replacement")
+                return None
+            logger.error("Replacement gateway never became ready; the previous one keeps serving")
+            self._handoff_rejected()
+            self.restart_rolled_back = True
+            return old.pid if old is not None else None
+
+        proc, port = started
+        self._handoff_backend_port = port
+        if not self._commit_replacement(proc.pid, self._read_autodiscover_pid(), state.get("supervisor") or "env", instance=instance):
+            logger.info("Proxy stop requested during restart; stopping replacement PID %d", proc.pid)
+            _stop_process(proc)
+            self._handoff_backend_port = serving_port
+            self._mark_state(restarting=False)
+            return None
+        self._relay.switch(("127.0.0.1", port))
+        self._proc = proc
+        if old is not None:
+            self._drain(old)
+        self._handoff_committed()
+        logger.info("Proxy restarted (PID %d) on %s:%d without closing the port", proc.pid, self.host, self.port)
+        return proc.pid
+
+    def _drain(self, proc: subprocess.Popen) -> None:
+        """Stop *proc* gracefully on a background thread, bounded by the drain timeout.
+
+        SIGTERM makes uvicorn stop accepting and finish the responses it is
+        sending; idle keep-alive connections close and their clients
+        reconnect, through the relay, to the new gateway.
+        """
+        timeout = _handoff_timeout(self.handoff_settings(), "drain_timeout_s", HANDOFF_DRAIN_TIMEOUT)
+        self._draining.append(proc)
+
+        def drain() -> None:
+            try:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    logger.warning("Old gateway PID %d still busy after %.0fs; killing it", proc.pid, timeout)
+                    proc.kill()
+                    proc.wait(timeout=10)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                logger.warning("Could not stop old gateway PID %d: %s", proc.pid, exc)
+            finally:
+                if proc in self._draining:
+                    self._draining.remove(proc)
+
+        import threading
+
+        threading.Thread(target=drain, name="sparkrun-gateway-drain", daemon=True).start()
+
+    def _complete_restart_request(self, request: str, error: str | None) -> None:
+        """Answer restart *request*, keeping any request that arrived meanwhile.
+
+        A second request can land while the first is still being served (a
+        handoff takes as long as the new gateway's startup).  Clearing the
+        field unconditionally erased it, and its config change, already on
+        disk, was then never served: every later sweep saw disk == desired.
+        """
+        with self._state_lock():
+            state = self.get_state()
+            if state is None:
+                return
+            if state.get("restart_requested") == request:
+                state["restart_requested"] = None
+            state["restart_completed"] = request
+            state["restart_error"] = error
+            results = dict(state.get("restart_results") or {})
+            results[request] = error
+            state["restart_results"] = dict(list(results.items())[-RESTART_RESULTS_KEPT:])
+            atomic_private_write(self.state_file, yaml.safe_dump(state, default_flow_style=False))
+
+    def _supervisor_spec(self) -> dict[str, Any]:
+        """Constructor arguments that rebuild this engine in a detached supervisor."""
+        raise NotImplementedError("%s declares restart_handoff without _supervisor_spec" % type(self).__name__)
+
+    def start_detached_supervisor(self, autodiscover_kwargs: dict | None) -> int:
+        """Background start for a relay-fronted gateway.
+
+        The relay must outlive this command, so a detached supervisor
+        (``python -m sparkrun.proxy.supervise``) runs the foreground path, and
+        this waits until it has recorded a serving gateway.  Its output, and
+        every gateway generation's, goes to the rotated gateway log.
+
+        Returns:
+            0 once the gateway serves, 1 when the supervisor exits first.
+        """
+        import json
+
+        from sparkrun.core.application_profile import child_environment
+        from sparkrun.utils.fs import atomic_private_write
+
+        spec_path = self.state_dir / ("supervisor-start-%s.json" % uuid.uuid4().hex)
+        spec = {
+            "gateway": self.gateway_name,
+            "engine": self._supervisor_spec(),
+            "autodiscover": {k: str(v) if isinstance(v, Path) else v for k, v in (autodiscover_kwargs or {}).items()},
+        }
+        # Holds the master key: owner-only, and the child deletes it on read.
+        atomic_private_write(spec_path, json.dumps(spec))
+        app_config = self.application_config_path or (autodiscover_kwargs or {}).get("application_config_path")
+        env = {**os.environ, **child_environment(config_path=app_config)}
+        env.pop(SUPERVISOR_ENV, None)
+        # The decision is this process's; a child re-reading settings could
+        # reach a different one and never run the relay this waits for.
+        env[HANDOFF_ENV] = "relay"
+        log_path = self.supervisor_log_path
+        _rotate_outgoing_log(log_path)
+        with open(log_path, "w") as log_file:
+            try:
+                proc = subprocess.Popen(
+                    [sys.executable, "-m", "sparkrun.proxy.supervise", str(spec_path)],
+                    stdin=subprocess.DEVNULL,
+                    stdout=log_file,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                    env=env,
+                )
+            except OSError:
+                spec_path.unlink(missing_ok=True)
+                logger.error("Failed to spawn the gateway supervisor", exc_info=True)
+                return 1
+        self._proc = None
+        timeout = _handoff_timeout(self.handoff_settings(), "ready_timeout_s", HANDOFF_READY_TIMEOUT) * 2 + 30
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            state = self.get_state() or {}
+            controller = state.get("controller") or {}
+            if controller.get("pid") == proc.pid and state.get("service_ready") and self.is_running():
+                logger.info("Proxy started (PID %s) on %s:%d, supervised by PID %d", state.get("pid"), self.host, self.port, proc.pid)
+                logger.info("Log: %s (supervisor: %s)", self.log_path, log_path)
+                return 0
+            if proc.poll() is not None:
+                spec_path.unlink(missing_ok=True)
+                tail = "".join(_log_tail(path) for path in (log_path, self.log_path))
+                logger.error("Gateway supervisor exited during startup (code %s). Log tail:\n%s", proc.returncode, tail)
+                return 1
+            time.sleep(HANDOFF_POLL_INTERVAL)
+        logger.error("Gateway supervisor PID %d recorded no gateway within %.0fs; stopping it", proc.pid, timeout)
+        _stop_process(proc)
+        spec_path.unlink(missing_ok=True)
+        return 1
+
+    def _close_relay(self) -> None:
+        """Stop accepting on the public port and stop every draining gateway."""
+        relay, self._relay = self._relay, None
+        if relay is not None:
+            relay.close()
+        for proc in [*self._draining, self._starting]:
+            if proc is not None:
+                _stop_process(proc)
+
     # -- Foreground supervision ---------------------------------------------
 
     def supervise_foreground(self, proc: subprocess.Popen) -> int:
@@ -768,7 +1243,9 @@ class GatewaySupervisor(GatewayState):
         # runs this for the proxy's whole life, and every `run` on the
         # cluster's hosts was refused with ResourceBusy meanwhile.
         release_reservations()
-        if getattr(self, "_discovery_control", False):
+        if getattr(self, "_discovery_control", False) or self._relay is not None:
+            # Everything a start does is behind us (the gateway serves,
+            # auto-discover is running): what a detached start waits for.
             self._mark_state(service_ready=True)
         supervised = {proc.pid}
         watched = proc.pid
@@ -779,7 +1256,7 @@ class GatewaySupervisor(GatewayState):
         interrupted = False
         try:
             while True:
-                if getattr(self, "_discovery_control", False):
+                if getattr(self, "_discovery_control", False) or self._relay is not None:
                     from sparkrun.core.operation import CURRENT
 
                     operation = CURRENT.get()
@@ -796,17 +1273,21 @@ class GatewaySupervisor(GatewayState):
                                 error = "Gateway failed to start with the new config; the previous config is being served"
                             else:
                                 error = None
-                            self._mark_state(
-                                restart_requested=None,
-                                restart_completed=request,
-                                restart_error=error,
-                            )
+                            self._complete_restart_request(request, error)
                             if replacement:
                                 watched = replacement
                                 supervised.add(replacement)
                                 child = self._proc
                         except Exception:
-                            self._mark_state(restart_requested=None, restart_completed=request, restart_error="Gateway restart failed")
+                            logger.error("Gateway restart failed", exc_info=True)
+                            self._complete_restart_request(request, "Gateway restart failed")
+                    if self._relay is not None and not self._relay.alive:
+                        # A supervisor holding the port but forwarding nothing
+                        # is worse than one that exits and gets restarted.
+                        logger.error("Gateway relay stopped; shutting down")
+                        interrupted = True
+                        status = 1
+                        break
                     if child is not None:
                         try:
                             rc = child.wait(timeout=0.2)
@@ -899,6 +1380,9 @@ class GatewaySupervisor(GatewayState):
         ours = state is not None and _state_pid(state) in supervised
         if ours:
             self.stop_autodiscover()
+        # The public port goes first, so nothing new is accepted for a gateway
+        # that is about to go away; gateways still draining go with it.
+        self._close_relay()
         if terminate and _alive(watched):
             self._terminate_gateway(watched, child)
         if ours and _state_pid(self.get_state() or {}) in supervised:
@@ -1209,7 +1693,7 @@ class GatewaySupervisor(GatewayState):
                 return False
             if instance not in (_NOT_A_RESTART, None) and current.get("instance_id") not in (None, instance):
                 return False
-            for key in ("instance_id", "controller", "service_job", "service_ready"):
+            for key in ("instance_id", "controller", "service_job", "service_ready", *_RESTART_HANDSHAKE_KEYS):
                 if key in current:
                     state[key] = current[key]
             atomic_private_write(self.state_file, yaml.safe_dump(state, default_flow_style=False))
@@ -1226,11 +1710,17 @@ class GatewaySupervisor(GatewayState):
 
         state: dict[str, Any] = {"pid": pid, "process": process_identity(pid), "instance_id": uuid.uuid4().hex}
         operation = CURRENT.get()
-        if getattr(self, "_discovery_control", False):
+        if getattr(self, "_discovery_control", False) or self._relay is not None:
+            # Under the relay only this process can replace the gateway (it
+            # owns the public port), so restarts requested elsewhere come here
+            # through the restart_requested handshake.
             state["controller"] = process_identity()
             if operation and operation.via_daemon:
                 state["service_job"] = operation.id
         state.update(self._state_payload())
+        if self._relay is not None:
+            state["handoff"] = "relay"
+            state["backend_port"] = self._handoff_backend_port
         # Which gateway implementation owns this process.  Management paths
         # (stop / status / sync) read it back so they act on what is *running*
         # rather than on what is currently configured.

@@ -593,6 +593,9 @@ def _start(options: ProxyStartOptions, *, sctx: "SparkrunContext", daemon_attach
             raise ProxyStartFailed("Could not start daemon gateway service: %s" % exc) from exc
         return ProxyStartResult(started=True, restarted=restarted, **common)
     engine._discovery_control = backend == "daemon" and auto_discover
+    # A detached supervisor (relay-fronted background start) must read the
+    # configuration this command used, not whatever its default resolves to.
+    engine.application_config_path = sctx.config.config_path
     rc = engine.start(config_path=config_path, foreground=options.foreground, autodiscover_kwargs=ad_kwargs)
 
     if options.foreground:

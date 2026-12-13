@@ -359,6 +359,23 @@ _LOCALITY_BINDINGS = (
 
 
 @pytest.fixture(autouse=True)
+def restart_handoff_by_default(monkeypatch):
+    """Gateways restart in place unless a test opts into the relay.
+
+    The relay binds a real port and waits for a real health answer, which
+    fake gateway commands never give. Set through the environment so daemon
+    workers and other child processes see it too.
+    """
+    monkeypatch.setenv("SPARKRUN_GATEWAY_HANDOFF", "restart")
+
+
+@pytest.fixture
+def relay_handoff(monkeypatch):
+    """Run relay-capable gateways behind the supervisor's relay (issue #342)."""
+    monkeypatch.setenv("SPARKRUN_GATEWAY_HANDOFF", "relay")
+
+
+@pytest.fixture(autouse=True)
 def fast_locality_probes(monkeypatch):
     """Only loopback names are local unless a test declares another host.
 

@@ -2392,6 +2392,57 @@ admin API answers and then calls `supervise_foreground` when the host has it.
 `api.proxy._foreground_exit_status` still maps a raw `-SIGTERM` to 0 for
 gateways that return `proc.wait()` themselves, because a crash is never SIGTERM.
 
+**Relay handoff: a restart never closes the port** (issue #342,
+`proxy/_relay.py`, `GatewaySupervisor._handoff_restart`). A gateway declaring
+`restart_handoff` (LiteLLM) runs on a private loopback port behind a
+`TcpRelay` that the supervising process owns; a change starts the replacement
+beside it, polls `handoff_health_path` on its own port, commits the record,
+switches the relay, and drains the old one on a thread (SIGTERM: uvicorn stops
+accepting and finishes in-flight responses; SIGKILL after `drain_timeout_s`).
+Measured with real LiteLLM: 0/153 refused vs 103/108 with `restart`. Rules that
+are each silently wrong if undone:
+
+- **Only the process holding the relay can restart.** Under the relay it is
+  always recorded as `controller`, so `_restart_proxy` elsewhere goes through
+  the `restart_requested` handshake, and in the supervisor the relay branch
+  comes **before** the unit branch: `systemctl restart` would kill the relay.
+- **Every mode needs a long-lived process.** Plain `proxy start` spawns
+  `python -m sparkrun.proxy.supervise <spec>` detached (spec 0600, holds the
+  master key, deleted on read) and waits for it to record a gateway. It gets
+  `application_config_path` from `api.proxy`, or the child would resolve the
+  default config (in tests, the developer's real one).
+- **A rejected replacement costs nothing**: the old gateway never stopped, so
+  `_handoff_rejected` only restores `.previous` and writes `.rejected`.
+- **`pid` stays the serving gateway**, so stop / status / `_classify_exit` and
+  the #348 rules are unchanged; a stop SIGTERMs it and the supervisor exits.
+- **A dead relay thread ends the supervisor** (exit 1) rather than holding a
+  port that forwards nothing.
+- **A restart request is answered, never erased.** `_complete_restart_request`
+  clears `restart_requested` only if it is still that request, records the
+  answer in a bounded `restart_results` map, and `_commit_replacement` carries
+  the handshake keys over. A request landing mid-handoff (sweeps, alias edits)
+  used to vanish with its config change already on disk, so it was never served.
+  Requesters wait `_restart_request_timeout` (scaled to the handoff, not 45s).
+- **The gateway being started is tracked** (`_starting`), so an interrupt or a
+  daemon cancel (checked in the handoff's abort) stops it instead of orphaning
+  it on its private port; an interrupted handoff resets `restarting`.
+- **Detached mode logs per generation**: the supervisor writes `supervisor.log`
+  and each gateway gets a freshly rotated `litellm.log` (#343). Under a unit or
+  `--foreground` output stays on the journal/terminal. A detached start waits
+  for `service_ready`, written once auto-discover is up, and passes its relay
+  decision to the child through `SPARKRUN_GATEWAY_HANDOFF`.
+- The relay resolves the bind family (`"::"` binds dual-stack), propagates a
+  reset on either side to the other (a gateway must learn its client left, or
+  a drain waits out its timeout), and stops processes through their `Popen`,
+  never a raw PID. Its listener accepts into the backlog from bind, so clients
+  connecting during the first cold start wait rather than being refused.
+- `SPARKRUN_GATEWAY_HANDOFF` overrides `gateways.<name>.handoff` because it
+  reaches child processes; conftest sets it to `restart` (fake gateway commands
+  never answer a health check) and tests opt in with `relay_handoff`.
+
+LiteLLM's launch also pins `uvx --python ">=3.10,<3.14"` (`LITELLM_PYTHON`):
+the pinned release's uvloop cannot import on 3.14 and uvx picks uv's newest.
+
 **State from a previous boot names no process** (`_from_previous_boot`).
 `state.yaml` is on disk, so it survives a crash. After a reboot its PID is
 easily reused, and `kill(pid, 0)` would make the boot-started unit refuse to

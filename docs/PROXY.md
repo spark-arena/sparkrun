@@ -357,6 +357,47 @@ and restart the process; unchanged desired state skips the restart. Management
 queries report what the process is serving. These are LiteLLM implementation
 details, not requirements for other gateway plugins.
 
+### Restarts without downtime
+
+A restart used to stop LiteLLM and then start a new one, and the port refused
+connections for the whole cold start (several seconds; measured live, 103 of
+108 requests across two model changes were refused). LiteLLM now runs behind a
+relay in the sparkrun process that supervises it:
+
+- The supervisor owns the public `host:port`. LiteLLM listens on a private
+  loopback port, so it is never reachable directly.
+- A change starts the new LiteLLM on another private port beside the old one,
+  waits for `/health/liveliness` on that port, records it, and only then sends
+  new connections to it.
+- The old LiteLLM drains: requests it is already serving, including long
+  streamed generations, finish there. It is stopped after
+  `drain_timeout_s` (300 by default) if still busy.
+- A new config LiteLLM will not start with is discarded: the old one keeps
+  serving with no interruption, the previous config is restored, and the sync
+  reports the error.
+
+Every mode has a supervisor: `--foreground`, the systemd unit and the daemon
+already run one, and a plain `proxy start` now starts a detached one (its own
+output goes to `supervisor.log`; each LiteLLM generation gets a freshly rotated
+`litellm.log`). Restarts requested from
+other commands (`proxy sync`, alias changes, auto-discover) are handed to it.
+The relay forwards bytes and does not see requests or keys; LiteLLM still
+authenticates.
+
+```yaml
+gateways:
+  litellm:
+    handoff: relay            # or `restart` for the old stop-then-start behavior
+    # handoff:                # or a mapping
+    #   mode: relay
+    #   ready_timeout_s: 180  # how long a new LiteLLM may take to answer
+    #   drain_timeout_s: 300  # how long the old one may finish its requests
+```
+
+`SPARKRUN_GATEWAY_HANDOFF=relay|restart` overrides the setting for every
+gateway that supports it. A gateway that updates itself in place (SparkRoute)
+binds the port itself and is unaffected.
+
 `gateways.litellm.router_settings` is emitted verbatim as LiteLLM's
 `router_settings`. LiteLLM reads it only at startup, so a change is applied like
 a model change: the next sync or discovery sweep regenerates the config and
@@ -531,6 +572,14 @@ A provider's own settings live under `gateways.<gateway_name>` in `proxy.yaml`
 and are read with `ProxyConfig.gateway_settings(gateway_name)`, which returns a
 copy (`{}` when unset). Do not add top-level keys or keys under `proxy:` for a
 setting other gateways cannot honor.
+
+A gateway that can apply a change only by restarting can declare
+`restart_handoff = True` to run behind the supervisor's relay, so a restart never
+closes the port. It then implements `_handoff_command(port)` (argv serving on
+`127.0.0.1:<port>`), `_supervisor_spec()` (constructor arguments for the
+detached supervisor) and sets `handoff_health_path`; `handoff_settings()` reads
+its `handoff` setting and `_handoff_rejected()` restores state when a new
+instance never becomes ready. Gateways that reconcile in place leave it off.
 
 Providers may override `GatewaySupervisor.discovery_warnings()` to return safe
 diagnostics from the last successful `sync_models()` call. These are exposed as

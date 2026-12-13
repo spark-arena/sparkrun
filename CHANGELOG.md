@@ -12,6 +12,15 @@ first tagged release containing them, regardless of their original commit date.
 
 ### Added
 
+- LiteLLM restarts no longer close the proxy port. The supervising sparkrun
+  process owns the public port and relays it to LiteLLM on a private loopback
+  port; a model change starts the new LiteLLM beside the old one, switches new
+  connections once it answers, and lets requests in flight finish on the old one
+  (`gateways.litellm.handoff`, default `relay`; `restart` keeps the old
+  behavior). A config LiteLLM rejects leaves the old one serving. A plain
+  `proxy start` now runs a detached supervisor so this works in every mode.
+  Measured on two model changes: 0 of 153 requests refused, against 103 of 108
+  before (#342).
 - Runtime metrics for vLLM, SGLang and llama.cpp. Their Prometheus `/metrics` is
   read through the runtime metrics API (`sparkrun metrics`, the daemon stream and
   the monitor) and mapped onto shared names (`WellKnownMetrics`). A spec may
@@ -44,6 +53,9 @@ first tagged release containing them, regardless of their original commit date.
 
 ### Fixed
 
+- The LiteLLM gateway no longer dies at startup where uv's newest Python is 3.14:
+  the pinned release's uvloop cannot import there. The launch now asks uvx for
+  Python `>=3.10,<3.14`, using an interpreter already installed when one fits.
 - Starting or restarting the proxy no longer truncates `litellm.log` and
   `autodiscover.log`. The outgoing log is renamed to `<name>.<UTC stamp>.log`, and
   rotated copies are kept up to 20 per log and 50 MiB, so the record of an outage
