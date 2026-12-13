@@ -26,11 +26,14 @@ from __future__ import annotations
 import logging
 import math
 import os
+import re
 import signal
+import stat
 import subprocess
 import sys
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +67,95 @@ REPLACEMENT_WAIT_TIMEOUT = RESTART_EXIT_TIMEOUT + 5.0 + RESTART_STARTUP_GRACE + 
 #: unit instead of signalling a process the service manager owns.  Inherited by
 #: the auto-discover daemon, so a managed restart records it too.
 SUPERVISOR_ENV = "SPARKRUN_PROXY_SUPERVISOR"
+
+#: Maximum number of rotated log files kept per log stream.
+ROTATED_LOG_KEEP = 5
+
+#: Total byte budget for rotated log files per log stream (50 MiB).
+ROTATED_LOG_MAX_BYTES = 50 * 1024 * 1024
+
+
+def _rotate_outgoing_log(
+    log_path: Path,
+    *,
+    keep: int = ROTATED_LOG_KEEP,
+    max_bytes: int | None = ROTATED_LOG_MAX_BYTES,
+) -> Path | None:
+    """Rename a non-empty outgoing log to ``<name>.<YYYYmmdd-HHMMSS>.log`` and prune old ones.
+
+    Rotation is best-effort: an ``OSError`` (e.g. a file still held open on
+    Windows or a permission error) is logged and ignored so log rotation never
+    blocks gateway or auto-discover startup.
+    """
+    try:
+        st = log_path.lstat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
+        return None
+
+    stem = log_path.stem
+    suffix = log_path.suffix
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    pattern = re.compile(rf"^{re.escape(stem)}\.(\d{{8}}-\d{{6}})(?:\.(\d+))?{re.escape(suffix)}$")
+
+    same_stamp_seqs: list[int] = []
+    try:
+        for entry in log_path.parent.iterdir():
+            match = pattern.match(entry.name)
+            if match is not None and match.group(1) == stamp:
+                same_stamp_seqs.append(int(match.group(2) or 0))
+    except OSError:
+        pass
+
+    if same_stamp_seqs:
+        seq = max(same_stamp_seqs) + 1
+        target = log_path.with_name(f"{stem}.{stamp}.{seq}{suffix}")
+    else:
+        seq = 0
+        target = log_path.with_name(f"{stem}.{stamp}{suffix}")
+    while os.path.lexists(target):
+        seq += 1
+        target = log_path.with_name(f"{stem}.{stamp}.{seq}{suffix}")
+
+    try:
+        log_path.rename(target)
+    except OSError as exc:
+        logger.warning("Failed to rotate log %s: %s", log_path, exc)
+        return None
+
+    rotated: list[tuple[tuple[str, int], Path]] = []
+    try:
+        entries = list(log_path.parent.iterdir())
+    except OSError:
+        return target
+    for entry in entries:
+        match = pattern.match(entry.name)
+        if match is not None:
+            rotated.append(((match.group(1), int(match.group(2) or 0)), entry))
+
+    rotated.sort(key=lambda item: item[0], reverse=True)
+    kept_count = 0
+    kept_bytes = 0
+    for _, candidate in rotated:
+        try:
+            cst = candidate.lstat()
+        except OSError:
+            continue
+        if not stat.S_ISREG(cst.st_mode):
+            continue
+        within_count = kept_count < keep
+        within_budget = max_bytes is None or kept_count == 0 or (kept_bytes + cst.st_size <= max_bytes)
+        if within_count and within_budget:
+            kept_count += 1
+            kept_bytes += cst.st_size
+        else:
+            try:
+                candidate.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.debug("Failed to prune rotated log %s: %s", candidate, exc)
+
+    return target
 
 
 def supervisor_from_env(environ: dict[str, str] | None = None) -> dict[str, str] | None:
@@ -547,6 +639,7 @@ class GatewaySupervisor(GatewayState):
         self.claim_state_directory()
         # Redirect output to log file so startup errors are visible
         log_path = self.log_path
+        _rotate_outgoing_log(log_path)
         log_file = open(log_path, "w")
         try:
             proc = subprocess.Popen(
@@ -883,6 +976,7 @@ class GatewaySupervisor(GatewayState):
             return None
 
         log_path = self.state_dir / "autodiscover.log"
+        _rotate_outgoing_log(log_path)
         log_file = open(log_path, "w")
         try:
             proc = subprocess.Popen(
