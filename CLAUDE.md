@@ -1627,6 +1627,24 @@ recipe, like the model id it replaced; and `-b model=` — previously dropped on
 the floor by tool-eval-bench's arg loop, so the flag looked accepted — is now
 the explicit override for an endpoint whose name sparkrun cannot see.
 
+**The benchmark tokenizer is chosen, and recorded portably** (#352,
+`benchmarking/_tokenizer.py`, `BenchmarkingPlugin.finalize_benchmark_args`).
+llama-benchy tokenizes locally: a root `tokenizer.json`, else `AutoTokenizer`
+with `trust_remote_code=False`, else gpt2. A checkpoint whose root tokenizer is
+remote code (Qwen4) silently got gpt2 (counts off by tens of percent, and an
+offline failure after the model load). When nothing set `tokenizer`,
+llama-benchy's `finalize_benchmark_args` picks the one standard `tokenizer.json`
+in a subfolder, else warns; a plain root config or `tokenizer.model` gets
+nothing (it loads fine, and a false warning trains people to ignore it). The
+value is `hf://<repo>[@rev]/<path>`, never a cache path: bench args are run
+identity and published metadata, and a path would publish a username.
+`build_benchmark_command` turns it into the cached file, dropping the flag
+(llama-benchy's own default) if it cannot. The hook runs after every layer is
+merged (unlike `prepare_benchmark_args`, it sees `-b`), and the caller ignores a
+non-mapping result. Hub lookups go through `hub_metadata_call` and catch their
+own errors (a gated repo must not fail the run); conftest stubs
+`list_repo_files` with the other Hub reads.
+
 It stays narrow otherwise — serve arguments are **not** hashed — because
 `stop` / `logs` / `--ensure` recompute it from the recipe without the flags the
 user typed at launch. Three reasons not to widen it to the fingerprint:

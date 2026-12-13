@@ -443,7 +443,7 @@ def offline_hub_metadata(monkeypatch):
     def missing_metadata(*args, **kwargs):
         raise LocalEntryNotFoundError("Hub metadata must be supplied by a test fixture")
 
-    for name in ("hf_hub_download", "model_info", "list_repo_tree"):
+    for name in ("hf_hub_download", "model_info", "list_repo_tree", "list_repo_files"):
         monkeypatch.setattr("huggingface_hub." + name, missing_metadata)
 
 

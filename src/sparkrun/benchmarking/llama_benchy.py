@@ -20,6 +20,7 @@ from sparkrun.benchmarking.base import (
     ProgressColumn,
     ProgressTableSpec,
 )
+from sparkrun.benchmarking._tokenizer import HF_URI_PREFIX, materialize as materialize_tokenizer
 from sparkrun.benchmarking.scheduler import BenchTask
 from sparkrun.core.benchmark_profiles import BenchmarkError
 
@@ -239,6 +240,28 @@ class LlamaBenchyFramework(BenchmarkingPlugin):
             )
         return extra
 
+    def finalize_benchmark_args(self, bench_args: dict[str, Any], recipe, *, offline: bool = False) -> dict[str, Any]:
+        """Name a tokenizer llama-benchy can load when the model's root one needs remote code.
+
+        Only when nobody set ``tokenizer`` (recipe, profile or ``-b`` win).
+        Recorded as an ``hf://`` reference; see :mod:`sparkrun.benchmarking._tokenizer`.
+        """
+        if bench_args.get("tokenizer"):
+            return bench_args
+        from sparkrun.benchmarking._tokenizer import choose_tokenizer
+        from sparkrun.models.download import is_gguf_model, parse_gguf_model_spec
+
+        model = getattr(recipe, "model", None)
+        if not model or is_gguf_model(model) or model.startswith(("/", "~", ".")):
+            return bench_args
+        model_id, _ = parse_gguf_model_spec(model)
+        choice = choose_tokenizer(model_id, getattr(recipe, "model_revision", None), offline=offline)
+        if choice.warning:
+            logger.warning(choice.warning)
+        if choice.argument:
+            return {**bench_args, "tokenizer": choice.argument}
+        return bench_args
+
     @staticmethod
     def _recipe_family(recipe) -> str:
         """Runtime family for *recipe*, or ``""`` when it can't be resolved.
@@ -358,6 +381,13 @@ class LlamaBenchyFramework(BenchmarkingPlugin):
             key = _ARG_ALIASES.get(key, key)
 
             flag = "--" + key.replace("_", "-")
+
+            if key == "tokenizer" and isinstance(value, str) and value.startswith(HF_URI_PREFIX):
+                local = materialize_tokenizer(value)
+                if local is None:
+                    logger.warning("Tokenizer %s is not available locally; llama-benchy will choose its own", value)
+                    continue
+                value = local
 
             if key in _BOOL_ARGS or isinstance(value, bool):
                 if value:

@@ -766,6 +766,12 @@ def _execute_benchmark(
     # Only measurement arguments enter task definitions, identity and state.
     for k, bv in fw.prepare_benchmark_args(recipe, config_chain, overrides).items():
         bench_args.setdefault(k, bv)
+    finalized = fw.finalize_benchmark_args(dict(bench_args), recipe, offline=_loads_offline(options, sctx))
+    if isinstance(finalized, Mapping):
+        bench_args = dict(finalized)
+    else:
+        # A plugin bug must not replace the run's arguments with whatever it returned.
+        logger.warning("Ignoring %s.finalize_benchmark_args: it returned %s, not a mapping", type(fw).__name__, type(finalized).__name__)
     benchmark_api_key = bench_args.get("api_key")
     bench_args = public_benchmark_data(bench_args)
 

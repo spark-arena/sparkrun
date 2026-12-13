@@ -211,6 +211,18 @@ class BenchmarkingPlugin(Plugin, ABC):
         """
         return {}
 
+    def finalize_benchmark_args(self, bench_args: dict[str, Any], recipe: "Recipe", *, offline: bool = False) -> dict[str, Any]:
+        """Last look at the fully merged args (defaults, recipe, profile, ``-b``, prepared).
+
+        Unlike :meth:`prepare_benchmark_args` this sees what the user set, so a
+        framework can fill a gap without second-guessing an explicit choice.
+        Runs before the launch, so anything it reports comes before the model
+        loads.  Whatever it returns becomes the run's arguments, which are part
+        of the run's identity and published metadata: keep values portable
+        (no machine-local paths).  Default: unchanged.
+        """
+        return bench_args
+
     def detect_version(self) -> str | None:
         """Resolve the framework tool version that will be used for execution.
 

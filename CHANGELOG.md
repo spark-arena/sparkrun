@@ -53,6 +53,16 @@ first tagged release containing them, regardless of their original commit date.
 
 ### Fixed
 
+- Benchmarks of models whose tokenizer is custom code (Qwen4's `Qwen4Tokenizer`)
+  no longer count tokens with gpt2. llama-benchy cannot run that code and fell
+  back to gpt2, which miscounts prompt and generation lengths (65% more tokens
+  than the model's own tokenizer on a mixed English/Japanese sample) and fails
+  offline. sparkrun now passes the standard `tokenizer.json` such checkpoints
+  ship in a subfolder (`tokenizer-compat/`), and otherwise warns before the
+  launch. It is recorded as `hf://<repo>/<path>`, so published results name the
+  tokenizer without a local path; `-b tokenizer=` still wins and accepts the
+  same form. Results for affected models start a new benchmark rather than
+  resuming one measured with gpt2 (#352).
 - Registry recipes without `mods` get their registry's tuning configs again. The
   launch resolved the registry manager only while resolving mods, and `run`,
   `benchmark` and `proxy load` passed none, so since 0.3.0 such recipes ran with
