@@ -392,13 +392,29 @@ def test_exported_lil_recipe_is_self_contained_and_reloads(lil_registry, tmp_pat
     assert derive_recipe_fingerprint(reloaded) == derive_recipe_fingerprint(recipe)
 
 
-def test_plugin_is_bound_to_an_alpha_feature_flag():
-    from sparkrun.core.features import get_feature
-    from sparkrun.core.in_tree_plugins import plugin_feature_flag
+@pytest.mark.parametrize("channel", ["stable", "beta", "alpha"])
+def test_plugin_requires_opt_in_on_every_channel(tmp_path, channel):
+    from sparkrun.core.config import SparkrunConfig
+    from sparkrun.core.features import get_feature, is_feature_enabled
+    from sparkrun.core.in_tree_plugins import in_tree_plugin_enabled, plugin_feature_flag
 
     assert plugin_feature_flag("lil") == lil.FEATURE_FLAG
     flag = get_feature(lil.FEATURE_FLAG)
-    assert flag is not None and flag.default is False and flag.channel_defaults.get("alpha") is True
+    assert flag is not None and flag.default_for_channel(channel) is False
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(yaml.safe_dump({"self_update": {"channel": channel}}))
+    config = SparkrunConfig(config_path)
+    assert is_feature_enabled(lil.FEATURE_FLAG, config=config) is False
+    assert in_tree_plugin_enabled("lil", config=config) is False
+
+    config.set("features", {lil.FEATURE_FLAG: True})
+    assert is_feature_enabled(lil.FEATURE_FLAG, config=config) is True
+    assert in_tree_plugin_enabled("lil", config=config) is True
+
+    config.set("features", {})
+    config.set("plugins.enabled", {"lil": True})
+    assert is_feature_enabled(lil.FEATURE_FLAG, config=config) is True
+    assert in_tree_plugin_enabled("lil", config=config) is True
 
 
 # --- review hardening ----------------------------------------------------------------------------------

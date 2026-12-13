@@ -18,7 +18,8 @@ Checkpoint facts (``config.json``, stored weight size) are read **cache
 first** through sparkrun's shared Hub path, so a model already downloaded to
 this machine needs no network. Listing never touches the network.
 
-Gated by the ``registry.lil`` feature flag (on for the alpha channel).
+Disabled by default on every channel; opt in with ``sparkrun plugins enable lil``.
+The ``registry.lil`` feature flag remains a legacy opt-in alias.
 """
 
 from __future__ import annotations
