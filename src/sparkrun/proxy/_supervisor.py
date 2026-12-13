@@ -68,8 +68,11 @@ REPLACEMENT_WAIT_TIMEOUT = RESTART_EXIT_TIMEOUT + 5.0 + RESTART_STARTUP_GRACE + 
 #: the auto-discover daemon, so a managed restart records it too.
 SUPERVISOR_ENV = "SPARKRUN_PROXY_SUPERVISOR"
 
-#: Maximum number of rotated log files kept per log stream.
-ROTATED_LOG_KEEP = 5
+#: Maximum number of rotated log files kept per log stream.  Every change to
+#: the served model set restarts the gateway, so an outage with endpoints
+#: flapping rotates once per change; a small count would push the evidence of
+#: the outage out within it.  The byte budget below is the real bound.
+ROTATED_LOG_KEEP = 20
 
 #: Total byte budget for rotated log files per log stream (50 MiB).
 ROTATED_LOG_MAX_BYTES = 50 * 1024 * 1024
@@ -99,6 +102,9 @@ def _rotate_outgoing_log(
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     pattern = re.compile(rf"^{re.escape(stem)}\.(\d{{8}}-\d{{6}})(?:\.(\d+))?{re.escape(suffix)}$")
 
+    # Continue past the highest sequence already used this second rather than
+    # taking the first free name: once pruning removes a low sequence, reusing
+    # it would sort the newest log as the oldest one.
     same_stamp_seqs: list[int] = []
     try:
         for entry in log_path.parent.iterdir():
@@ -135,6 +141,9 @@ def _rotate_outgoing_log(
             rotated.append(((match.group(1), int(match.group(2) or 0)), entry))
 
     rotated.sort(key=lambda item: item[0], reverse=True)
+    # The log just rotated is kept first whatever its name sorts as: a clock
+    # stepped backwards would otherwise prune it as the oldest.
+    rotated.sort(key=lambda item: item[1] != target)
     kept_count = 0
     kept_bytes = 0
     for _, candidate in rotated:

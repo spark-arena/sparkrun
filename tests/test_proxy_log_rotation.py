@@ -120,7 +120,7 @@ def test_rotate_outgoing_log_disambiguates_same_second_and_prunes_by_count(
     unrelated = tmp_path / "autodiscover.log"
     unrelated.write_text("do not touch\n", encoding="utf-8")
 
-    # 7 rapid restarts within the same UTC second, default keep=5.
+    # 7 rapid restarts within the same UTC second, keep=5.
     for i in range(7):
         log_path.write_text(f"run-{i}\n", encoding="utf-8")
         rotated = _supervisor._rotate_outgoing_log(log_path, keep=5)
@@ -190,3 +190,30 @@ def test_launch_background_continues_if_log_rotation_rename_fails(
         assert pid is not None
     finally:
         _cleanup_proc(engine)
+
+
+def test_rotate_outgoing_log_keeps_new_log_when_clock_steps_backwards(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rotation stamped earlier than existing ones (clock stepped back) still survives pruning."""
+    log_path = tmp_path / "litellm.log"
+    for name in ("litellm.20261208-043000.log", "litellm.20261208-043001.log"):
+        (tmp_path / name).write_text(name, encoding="utf-8")
+
+    earlier = datetime(2026, 12, 8, 4, 0, 0, tzinfo=timezone.utc)
+
+    class _EarlierDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return earlier
+
+    monkeypatch.setattr(_supervisor, "datetime", _EarlierDatetime)
+
+    log_path.write_text("after the clock step\n", encoding="utf-8")
+    latest = _supervisor._rotate_outgoing_log(log_path, keep=2)
+
+    assert latest is not None
+    assert latest.read_text(encoding="utf-8") == "after the clock step\n"
+    remaining = sorted(p.name for p in tmp_path.glob("litellm.*.log"))
+    assert remaining == sorted([latest.name, "litellm.20261208-043001.log"])

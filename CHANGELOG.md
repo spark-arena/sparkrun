@@ -44,6 +44,10 @@ first tagged release containing them, regardless of their original commit date.
 
 ### Fixed
 
+- Starting or restarting the proxy no longer truncates `litellm.log` and
+  `autodiscover.log`. The outgoing log is renamed to `<name>.<UTC stamp>.log`, and
+  rotated copies are kept up to 20 per log and 50 MiB, so the record of an outage
+  survives the restart that repairs it (#343).
 - `run --foreground` (what `export systemd` units run) no longer holds its host
   reservation for the server's whole life. It is released once the workload is
   launched, as `proxy start --foreground` already does. Before, every other `run` on
