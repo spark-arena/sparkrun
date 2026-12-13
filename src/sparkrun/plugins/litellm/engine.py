@@ -298,6 +298,13 @@ def _parse_api_base(api_base: str) -> tuple[str, int] | None:
     return None
 
 
+def _config_digest(config: dict[str, Any]) -> str:
+    """Stable digest of a gateway config, for comparing without keeping a copy."""
+    import hashlib
+
+    return hashlib.sha256(json.dumps(config, sort_keys=True, default=str).encode()).hexdigest()
+
+
 def write_config(config_dict: dict[str, Any], config_path: Path | None = None) -> Path:
     """Write litellm config to disk.
 
@@ -499,6 +506,8 @@ class ProxyEngine(GatewaySupervisor):
 
         self.state_dir.mkdir(parents=True, exist_ok=True)
         env = self._build_env()
+        # A fresh start retries a config an earlier restart had to roll back.
+        self._rejected_config_path.unlink(missing_ok=True)
 
         if foreground:
             proc = subprocess.Popen(cmd, env=env)
@@ -680,6 +689,13 @@ class ProxyEngine(GatewaySupervisor):
             logger.debug("Proxy model list already matches discovered endpoints")
             return 0, 0
 
+        if restart and self.is_running() and self._was_rejected(desired):
+            logger.warning(
+                "Not applying the proxy config: the gateway already failed to start with it and the previous "
+                "config is being served. It is retried when discovery changes or on 'sparkrun proxy start --restart'."
+            )
+            return 0, 0
+
         write_config(desired, self.config_path)
         logger.info(
             "Proxy config updated: +%d model entry/entries, -%d%s%s",
@@ -699,8 +715,15 @@ class ProxyEngine(GatewaySupervisor):
             )
             return added, removed
 
-        if self._restart_proxy() is None:
+        self._stash_previous_config(current)
+        pid = self._restart_proxy()
+        if pid is None:
             raise ProxyRestartError("Proxy config was updated but the proxy failed to restart; see %s" % (self.log_path))
+        if self.restart_rolled_back:
+            raise ProxyRestartError(
+                "The proxy failed to start with the new config, so the previous config was restored and is "
+                "being served (PID %d); see the rotated logs beside %s" % (pid, self.log_path)
+            )
         return added, removed
 
     def sync_models(
@@ -759,6 +782,7 @@ class ProxyEngine(GatewaySupervisor):
             arrived mid-restart, which wins).
         """
         state = self.get_state() or {}
+        self.restart_rolled_back = False
         from sparkrun.core.process_identity import alive, process_identity
 
         controller = state.get("controller")
@@ -793,11 +817,12 @@ class ProxyEngine(GatewaySupervisor):
 
         old_pid = self._read_pid()
         ad_pid = self._read_autodiscover_pid()
+        instance = state.get("instance_id")
 
         if old_pid is not None:
             # Record intent first, so a foreground supervisor watching this
             # PID waits for the replacement instead of reporting a crash.
-            self._mark_state(restarting=True)
+            self._mark_state(restarting=True, restarter=process_identity())
             try:
                 os.kill(old_pid, signal.SIGTERM)
                 logger.info("Restarting proxy: SIGTERM to PID %d", old_pid)
@@ -825,11 +850,20 @@ class ProxyEngine(GatewaySupervisor):
 
         self._proc = None
 
-        if self._stop_requested():
+        outcome = self._restart_outcome(instance, signalled=old_pid is not None)
+        if outcome == "stopped":
             logger.info("Proxy stop requested during restart; not starting a replacement")
+            # stop() leaves a record under a restart for the restart to clear.
+            self._clear_state(expected_instance=instance)
+            return None
+        if outcome == "superseded":
+            logger.info("Proxy was started again by another command during this restart; leaving it")
             return None
 
-        pid = self._launch_background(cmd, self._build_env())
+        env = self._build_env()
+        pid = self._launch_background(cmd, env)
+        if pid is None:
+            pid = self._relaunch_previous_config(cmd, env)
         if pid is None:
             # The old proxy is already gone. Keep its (dead) record but say
             # the restart failed, so a foreground supervisor reports a crash
@@ -838,18 +872,103 @@ class ProxyEngine(GatewaySupervisor):
             self._mark_state(restarting=False, restart_failed=True)
             return None
 
-        if not self._commit_replacement(pid, ad_pid, supervisor or "env"):
+        if not self._commit_replacement(pid, ad_pid, supervisor or "env", instance=instance):
             logger.info("Proxy stop requested during restart; stopping replacement PID %d", pid)
             self._terminate_gateway(pid, self._proc)
             self._proc = None
+            # As for a stop seen before the launch: the record is ours to clear,
+            # and a `restarting` one left behind reads as a crash to a
+            # foreground supervisor, which a unit answers by restarting.
+            self._clear_state(expected_instance=instance)
             return None
+        self._previous_config_path.unlink(missing_ok=True)
+        if not self.restart_rolled_back:
+            self._rejected_config_path.unlink(missing_ok=True)
         logger.info("Proxy restarted (PID %d) on %s:%d", pid, self.host, self.port)
         return pid
 
-    def _stop_requested(self) -> bool:
-        """A stop recorded (or the record cleared) since this restart began."""
+    def _restart_outcome(self, instance: Any, *, signalled: bool) -> str:
+        """Decide, once the old gateway is gone, whether to start its replacement.
+
+        ``stopped`` when a stop was recorded, ``superseded`` when another
+        start replaced the record (a different instance), else ``proceed``.
+        A missing record proceeds when this restart signalled the gateway:
+        sparkrun's stops leave the record to the restart, so it was removed
+        from outside, and reading that as a stop left the port unserved
+        (issue #348).
+        """
         state = self.get_state()
-        return state is None or bool(state.get("stop_requested"))
+        if state is None:
+            if not signalled:
+                return "stopped"
+            logger.warning("Proxy state was removed during the restart; starting the replacement anyway")
+            return "proceed"
+        if state.get("stop_requested"):
+            return "stopped"
+        if instance is not None and state.get("instance_id") not in (None, instance):
+            return "superseded"
+        return "proceed"
+
+    @property
+    def _rejected_config_path(self) -> Path:
+        return self.config_path.with_name(self.config_path.name + ".rejected")
+
+    @property
+    def _previous_config_path(self) -> Path:
+        return self.config_path.with_name(self.config_path.name + ".previous")
+
+    def _stash_previous_config(self, config: dict[str, Any]) -> None:
+        """Keep the config a restart is replacing, for :meth:`_relaunch_previous_config`.
+
+        A file rather than an argument, because the restart may run in
+        another process (the supervisor a restart request is handed to).
+        """
+        path = self._previous_config_path
+        if not config.get("model_list"):
+            path.unlink(missing_ok=True)
+            return
+        atomic_private_write(path, yaml.safe_dump(config, default_flow_style=False, sort_keys=False))
+
+    def _was_rejected(self, config: dict[str, Any]) -> bool:
+        """Whether *config* is the one the last restart failed to start."""
+        try:
+            return self._rejected_config_path.read_text() == _config_digest(config)
+        except OSError:
+            return False
+
+    def _relaunch_previous_config(self, cmd: list[str], env: dict[str, str]) -> int | None:
+        """Restore the config the failed restart replaced and launch it once.
+
+        The old gateway is already gone when this runs, so this is what keeps
+        a config the gateway rejects from leaving the port unserved.  The
+        stashed config is consumed either way: a stale one must never be
+        restored by a later, unrelated restart.
+        """
+        path = self._previous_config_path
+        try:
+            previous = yaml.safe_load(path.read_text())
+        except FileNotFoundError:
+            return None
+        except (OSError, yaml.YAMLError) as exc:
+            logger.error("Could not read the previous proxy config %s: %s", path, exc)
+            return None
+        finally:
+            path.unlink(missing_ok=True)
+        if not isinstance(previous, dict) or not previous.get("model_list"):
+            return None
+        logger.warning("Replacement gateway failed to start; relaunching with the previous config")
+        # Remember what was rejected, or every auto-discover sweep would see the
+        # restored config differ from the desired one and take the healthy
+        # gateway down to try it again.
+        try:
+            atomic_private_write(self._rejected_config_path, _config_digest(self._load_current_config()))
+        except OSError as exc:
+            logger.debug("Could not record the rejected proxy config: %s", exc)
+        write_config(previous, self.config_path)
+        pid = self._launch_background(cmd, env)
+        if pid is not None:
+            self.restart_rolled_back = True
+        return pid
 
     def _restart_through_unit(self, supervisor: dict) -> int | None:
         """``systemctl restart`` the supervising unit; return the new gateway PID."""

@@ -2354,7 +2354,34 @@ longer clears the state, which now always means a stop). A stop that lands
 mid-restart wins. The restart checks before spawning, and
 `_commit_replacement` re-checks under `_state_lock` (an flock on a sidecar)
 and terminates the replacement if a stop arrived. The lock is required
-because an unlocked mark could rewrite the old PID over the new one. Only
+because an unlocked mark could rewrite the old PID over the new one.
+
+**Under a restart the record belongs to the restart** (issue #348). The
+restart read a *missing* record as a stop, so anything that deleted
+`state.yaml` in the window between SIGTERM and spawn left the port unserved
+with no record. Now `stop()` / `_stop_and_wait` see `restarting` and only mark
+`stop_requested` (`_clear_state(unless_restarting=True)`), including when the
+old PID is already dead: `_read_pid()` finds nothing live then, which used to
+make `proxy stop` a silent no-op the replacement then outran. The restart
+decides on its own record (`_restart_outcome`, keyed by `instance_id`, which
+survives restarts and changes only on a fresh start): `stop_requested` →
+abort and clear; another instance → a `proxy start` took over, touch nothing;
+missing → removed from outside, start the replacement anyway. And a
+replacement that will not start is retried once on the config it replaced
+(`litellm_config.yaml.previous`, a file because the restart may run in the
+supervisor a request was handed to), with `restart_rolled_back` turning
+the sync into an error, since the change did not land. A digest of the rejected
+config (`.rejected`) stops every auto-discover sweep from taking the healthy
+gateway down to retry it; a different desired config applies normally, and a
+fresh start (or a restart that succeeds) clears it. Three
+consequences that are each a lost stop if undone: an aborted restart clears its
+own record on **every** abort path (a `restarting` + `stop_requested` record
+left behind waits out `REPLACEMENT_WAIT_TIMEOUT` and reads as a crash, which a
+unit answers by restarting); `_classify_exit` reads `stop_requested` **before**
+`restarting`; and `_finish_foreground` also clears with `unless_restarting`,
+since a record it deleted would read to the restart as removed from outside.
+`restarting` carries the `restarter`'s identity, so one whose process died
+mid-restart stops counting as in flight (`_restart_pending`). Only
 state naming a PID the loop supervised is cleared, and cleanup runs with
 SIGINT/SIGTERM ignored (`_signals_deferred`) so a second Ctrl-C cannot abort
 it halfway. A replacement is followed only when the loop saw `restarting` or

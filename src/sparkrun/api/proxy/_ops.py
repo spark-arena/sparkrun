@@ -621,6 +621,11 @@ def stop(*, dry_run: bool = False, sctx: "SparkrunContext | None" = None) -> Pro
         pid = engine.current_pid()
 
         if not engine.is_running():
+            # Mid-restart there is no live PID, but a replacement is coming:
+            # the stop must be recorded or the restart starts it anyway.
+            if engine._restart_in_flight():
+                stopped = engine.stop(dry_run=dry_run)
+                return ProxyStopResult(stopped=bool(stopped), was_running=True, pid=pid, dry_run=dry_run)
             if not dry_run:
                 engine.stop_autodiscover()
             return ProxyStopResult(stopped=False, was_running=False, pid=pid, dry_run=dry_run)
@@ -1161,7 +1166,7 @@ def _stop_and_wait(engine) -> bool:
         return False
     # An asynchronous stop retains state until exit; do not clear a concurrent
     # replacement's record if another command has already written a new PID.
-    engine._clear_state(expected_pid=pid, expected_instance=instance)
+    engine._clear_state(expected_pid=pid, expected_instance=instance, unless_restarting=True)
     return True
 
 

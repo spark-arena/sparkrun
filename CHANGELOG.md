@@ -48,6 +48,12 @@ first tagged release containing them, regardless of their original commit date.
   `autodiscover.log`. The outgoing log is renamed to `<name>.<UTC stamp>.log`, and
   rotated copies are kept up to 20 per log and 50 MiB, so the record of an outage
   survives the restart that repairs it (#343).
+- A proxy restart (`proxy sync`, alias changes, auto-discover) no longer stops the
+  gateway and starts nothing when the state file disappears mid-restart. Only a
+  recorded stop aborts it, and a `proxy stop` issued between the old gateway
+  exiting and the new one starting is now honored instead of ignored. If the new
+  config will not start, the previous config is restored and relaunched, and the
+  sync reports the failure (#348).
 - `run --foreground` (what `export systemd` units run) no longer holds its host
   reservation for the server's whole life. It is released once the workload is
   launched, as `proxy start --foreground` already does. Before, every other `run` on

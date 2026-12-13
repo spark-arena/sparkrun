@@ -297,6 +297,28 @@ def _boot_id() -> str | None:
         return None
 
 
+def _restart_pending(state: dict | None) -> bool:
+    """Whether *state* records a managed restart that is still going to resolve.
+
+    The restart owns such a record until it commits or aborts.  One whose
+    restarter died (Ctrl-C during the exit wait) is not going to start
+    anything, so it no longer counts.
+    """
+    if not state or not state.get("restarting") or _from_previous_boot(state):
+        return False
+    restarter = state.get("restarter")
+    if restarter:
+        from sparkrun.core.process_identity import alive
+
+        return alive(restarter)
+    return True
+
+
+#: Default for ``_commit_replacement(instance=)``: the caller is not a restart
+#: that began from a known record.
+_NOT_A_RESTART = object()
+
+
 def _from_previous_boot(state: dict) -> bool:
     """True when *state* was written before the current boot.
 
@@ -458,6 +480,10 @@ class GatewaySupervisor(GatewayState):
     #: False for gateways that own desired state themselves — two components
     #: with independent opinions about what should be running will fight.
     supports_autodiscover = True
+
+    #: Set by a restart whose replacement only came up on the previous config,
+    #: so the change it was applying did not land.
+    restart_rolled_back = False
 
     #: Bind settings every gateway carries; subclass ``__init__`` sets them.
     host = ""
@@ -764,10 +790,16 @@ class GatewaySupervisor(GatewayState):
                         request = state["restart_requested"]
                         try:
                             replacement = self._restart_proxy()
+                            if not replacement:
+                                error = "Gateway restart failed"
+                            elif self.restart_rolled_back:
+                                error = "Gateway failed to start with the new config; the previous config is being served"
+                            else:
+                                error = None
                             self._mark_state(
                                 restart_requested=None,
                                 restart_completed=request,
-                                restart_error=None if replacement else "Gateway restart failed",
+                                restart_error=error,
                             )
                             if replacement:
                                 watched = replacement
@@ -840,6 +872,10 @@ class GatewaySupervisor(GatewayState):
                 return ("crashed" if deadline is not None else "stopped"), None
             if state.get("restart_failed"):
                 return "crashed", None
+            if state.get("stop_requested"):
+                # A restart never commits over a recorded stop, so waiting
+                # out `restarting` here only turns the stop into a crash.
+                return "stopped", None
             if state.get("restarting"):
                 now = time.monotonic()
                 if deadline is None:
@@ -866,7 +902,10 @@ class GatewaySupervisor(GatewayState):
         if terminate and _alive(watched):
             self._terminate_gateway(watched, child)
         if ours and _state_pid(self.get_state() or {}) in supervised:
-            self._clear_state()
+            # A restart still in flight owns the record and clears it itself;
+            # deleting it here would read to that restart as removed from
+            # outside, and it would start a gateway the user just stopped.
+            self._clear_state(unless_restarting=True)
 
     def _terminate_gateway(self, pid: int, child: subprocess.Popen | None) -> None:
         """SIGTERM *pid*, escalating to SIGKILL after :data:`RESTART_EXIT_TIMEOUT`."""
@@ -1057,6 +1096,16 @@ class GatewaySupervisor(GatewayState):
         """
         pid = self._read_pid()
         if pid is None:
+            # Between a managed restart's SIGTERM and its replacement there is
+            # no live PID, but the restart is still going to start one.
+            if self._restart_in_flight():
+                if dry_run:
+                    logger.info("[dry-run] Would stop the proxy restart in progress")
+                    return True
+                self._mark_state(stop_requested=True)
+                self._before_stop()
+                logger.info("Proxy restart in progress; recorded the stop so no replacement starts")
+                return True
             logger.info("No proxy PID found in state file")
             return False
 
@@ -1079,13 +1128,13 @@ class GatewaySupervisor(GatewayState):
             # `sparkrun proxy stop` must stay instant.
             timeout = RESTART_EXIT_TIMEOUT if self._proc is not None and self._proc.pid == pid else 0.0
             if self._await_exit(pid, timeout):
-                self._clear_state()
+                self._clear_state(unless_restarting=True)
             # Keep the PID while shutdown is pending, including on timeout.
             # A later start must not lose track of a process holding resources.
             return True
         except ProcessLookupError:
             logger.info("Proxy PID %d not running (stale state)", pid)
-            self._clear_state()
+            self._clear_state(unless_restarting=True)
             return False
         except PermissionError:
             logger.error("Permission denied sending signal to PID %d", pid)
@@ -1093,6 +1142,10 @@ class GatewaySupervisor(GatewayState):
             # read as a requested stop.
             self._mark_state(stop_requested=False)
             return False
+
+    def _restart_in_flight(self) -> bool:
+        """Whether a managed restart has signalled the gateway and not yet resolved."""
+        return _restart_pending(self.get_state())
 
     def is_running(self) -> bool:
         """Check if the gateway process is alive."""
@@ -1123,18 +1176,38 @@ class GatewaySupervisor(GatewayState):
         with self._state_lock():
             atomic_private_write(self.state_file, yaml.safe_dump(state, default_flow_style=False))
 
-    def _commit_replacement(self, pid: int, autodiscover_pid: int | None, supervisor: Any) -> bool:
+    def _commit_replacement(self, pid: int, autodiscover_pid: int | None, supervisor: Any, *, instance: Any = _NOT_A_RESTART) -> bool:
         """Record a restart's replacement unless a stop arrived meanwhile.
 
         Checked under the state lock, so a ``proxy stop`` (which records
-        ``stop_requested``, or clears a record whose process already exited)
-        either lands before this and wins, or lands after and stops *this*
-        process.  Returns False when the replacement must not be kept.
+        ``stop_requested`` and, while a restart is in flight, leaves the
+        record for it) either lands before this and wins, or lands after and
+        stops *this* process.  Returns False when the replacement must not be
+        kept.
+
+        With *instance* (the ``instance_id`` the restart began from, ``None``
+        for a record that predates it), a record from another start (a
+        different instance) also refuses, and a missing record does not:
+        nothing in sparkrun removes a record under a restart, so it was removed
+        from outside, and refusing would leave the port unserved (issue #348).
+        Without it, a missing record refuses.
         """
         state = self._build_state(pid, autodiscover_pid, supervisor)
         with self._state_lock():
             current = self.get_state()
-            if current is None or current.get("stop_requested"):
+            if current is None:
+                if instance is _NOT_A_RESTART:
+                    return False
+                logger.warning("Proxy state was removed during the restart; recording the replacement anyway")
+                if instance is not None:
+                    # Discovery follows the gateway by instance; a new one
+                    # reads as "replaced" and ends model sync silently.
+                    state["instance_id"] = instance
+                atomic_private_write(self.state_file, yaml.safe_dump(state, default_flow_style=False))
+                return True
+            if current.get("stop_requested"):
+                return False
+            if instance not in (_NOT_A_RESTART, None) and current.get("instance_id") not in (None, instance):
                 return False
             for key in ("instance_id", "controller", "service_job", "service_ready"):
                 if key in current:
@@ -1194,8 +1267,13 @@ class GatewaySupervisor(GatewayState):
         """Record the auto-discover PID in state (call after start)."""
         self._mark_state(autodiscover_pid=autodiscover_pid)
 
-    def _clear_state(self, *, expected_pid=None, expected_instance=None) -> None:
-        """Remove state, optionally only for the generation a caller stopped."""
+    def _clear_state(self, *, expected_pid=None, expected_instance=None, unless_restarting: bool = False) -> None:
+        """Remove state, optionally only for the generation a caller stopped.
+
+        *unless_restarting* leaves a record a managed restart is replacing:
+        that restart owns it until it commits or aborts, and reads a missing
+        record as removed from outside, not as a stop (issue #348).
+        """
         with self._state_lock():
             state = self.get_state()
             if state is None:
@@ -1203,6 +1281,8 @@ class GatewaySupervisor(GatewayState):
             if expected_pid is not None and _state_pid(state) != expected_pid:
                 return
             if expected_instance is not None and state.get("instance_id") != expected_instance:
+                return
+            if unless_restarting and _restart_pending(state):
                 return
             self.state_file.unlink(missing_ok=True)
 

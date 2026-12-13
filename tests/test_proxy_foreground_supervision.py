@@ -362,21 +362,86 @@ def test_stop_during_launch_terminates_the_replacement(engine, procs, monkeypatc
     assert engine._restart_proxy() is None
     (new,) = spawned
     new.wait(timeout=10)
-    assert engine.get_state()["pid"] == old.pid  # never replaced by the stopped one
+    # The stopped replacement is never recorded, and the aborted restart
+    # clears its record rather than leaving `restarting` for a supervisor to
+    # read as a crash.
+    assert engine.get_state() is None
 
 
 def test_stop_before_launch_spawns_nothing(engine, procs, monkeypatch):
     old, spawned = _restart_harness(engine, procs, monkeypatch)
     real_await = engine._await_exit
 
+    stopped = []
+
     def await_then_stop(pid, timeout):
         ok = real_await(pid, timeout)
-        ProxyEngine(state_dir=engine.state_dir)._clear_state()
+        # The old gateway is gone and no replacement is recorded: a real
+        # `proxy stop` here finds no live PID and must still be honored.
+        stopped.append(ProxyEngine(state_dir=engine.state_dir).stop())
         return ok
 
     monkeypatch.setattr(engine, "_await_exit", await_then_stop)
     assert engine._restart_proxy() is None
+    assert stopped == [True]
     assert spawned == []
+    assert engine.get_state() is None  # the aborted restart cleared the record
+
+
+def test_api_stop_during_restart_window_is_recorded(engine, procs, monkeypatch):
+    """`sparkrun proxy stop` between the SIGTERM and the replacement wins (issue #348)."""
+    from sparkrun.api.proxy import _ops
+
+    old, spawned = _restart_harness(engine, procs, monkeypatch)
+    real_await = engine._await_exit
+    results = []
+
+    def await_then_api_stop(pid, timeout):
+        ok = real_await(pid, timeout)
+        monkeypatch.setattr(_ops, "_running_engine", lambda sctx: ProxyEngine(state_dir=engine.state_dir))
+        results.append(_ops.stop())
+        return ok
+
+    monkeypatch.setattr(engine, "_await_exit", await_then_api_stop)
+    assert engine._restart_proxy() is None
+    (result,) = results
+    assert result.stopped and result.was_running
+    assert spawned == []
+
+
+def test_state_removed_outside_still_starts_replacement(engine, procs, monkeypatch):
+    """A record deleted by something other than a stop must not leave the port unserved (issue #348)."""
+    old, spawned = _restart_harness(engine, procs, monkeypatch)
+    real_await = engine._await_exit
+
+    def await_then_remove(pid, timeout):
+        ok = real_await(pid, timeout)
+        engine.state_file.unlink()
+        return ok
+
+    monkeypatch.setattr(engine, "_await_exit", await_then_remove)
+    new_pid = engine._restart_proxy()
+    (new,) = spawned
+    assert new_pid == new.pid
+    assert engine.get_state()["pid"] == new.pid
+
+
+def test_restart_superseded_by_another_start_leaves_it(engine, procs, monkeypatch):
+    """A `proxy start` that took over mid-restart keeps its gateway and record."""
+    old, spawned = _restart_harness(engine, procs, monkeypatch)
+    other = _sleeper()
+    procs.append(other)
+    real_await = engine._await_exit
+
+    def await_then_start(pid, timeout):
+        ok = real_await(pid, timeout)
+        ProxyEngine(state_dir=engine.state_dir)._save_state(other.pid)
+        return ok
+
+    monkeypatch.setattr(engine, "_await_exit", await_then_start)
+    assert engine._restart_proxy() is None
+    assert spawned == []
+    assert engine.get_state()["pid"] == other.pid
 
 
 def test_failed_launch_records_restart_failed(engine, procs, monkeypatch):
@@ -518,3 +583,152 @@ def test_launch_background_closes_its_log_handle_on_success(engine, monkeypatch)
 @pytest.fixture(autouse=True)
 def _gateway_provider(loaded_litellm_plugin):
     pass
+
+
+def _write_previous(engine, models):
+    engine.state_dir.mkdir(parents=True, exist_ok=True)
+    config = {"model_list": [{"model_name": m, "litellm_params": {"model": "openai/" + m}} for m in models]}
+    engine._stash_previous_config(config)
+    engine.config_path.write_text(yaml.safe_dump({"model_list": [{"model_name": "broken"}]}))
+    return config
+
+
+def test_failed_launch_restores_previous_config(engine, procs, monkeypatch):
+    """A replacement the new config kills is retried on the config it replaced (issue #348)."""
+    old, spawned = _restart_harness(engine, procs, monkeypatch)
+    previous = _write_previous(engine, ["served-before"])
+    launches = []
+
+    def launch(cmd, env):
+        launches.append(yaml.safe_load(engine.config_path.read_text()))
+        if len(launches) == 1:
+            return None  # the new config does not start
+        new = _sleeper()
+        procs.append(new)
+        return new.pid
+
+    monkeypatch.setattr(engine, "_launch_background", launch)
+    pid = engine._restart_proxy()
+    assert pid is not None and engine.restart_rolled_back
+    assert launches[1]["model_list"] == previous["model_list"]
+    assert engine.get_state()["pid"] == pid
+    assert not engine._previous_config_path.exists()
+
+
+def test_failed_launch_without_previous_config_records_failure(engine, procs, monkeypatch):
+    old, _ = _restart_harness(engine, procs, monkeypatch)
+    engine._previous_config_path.unlink(missing_ok=True)
+    monkeypatch.setattr(engine, "_launch_background", lambda cmd, env: None)
+    assert engine._restart_proxy() is None
+    assert engine.get_state()["restart_failed"] is True
+
+
+def test_successful_restart_consumes_the_stashed_config(engine, procs, monkeypatch):
+    old, _ = _restart_harness(engine, procs, monkeypatch)
+    _write_previous(engine, ["served-before"])
+    assert engine._restart_proxy() is not None
+    assert not engine.restart_rolled_back
+    assert not engine._previous_config_path.exists()
+
+
+def test_apply_reports_a_rolled_back_restart(engine, monkeypatch):
+    """`proxy sync` must not report success when the change did not land."""
+    from sparkrun.plugins.litellm.engine import ProxyRestartError
+
+    def rolled_back():
+        engine.restart_rolled_back = True
+        return 4242
+
+    monkeypatch.setattr(engine, "is_running", lambda: True)
+    monkeypatch.setattr(engine, "_adopt_running_identity", lambda: None)
+    monkeypatch.setattr(engine, "_restart_proxy", rolled_back)
+    _write_previous(engine, ["served-before"])
+    with pytest.raises(ProxyRestartError, match="previous config was restored"):
+        engine.apply_desired_state([], {})
+
+
+def test_stop_during_replacement_launch_leaves_no_record(engine, procs, monkeypatch):
+    """A stop landing in the replacement's startup grace must not read as a crash later."""
+    from sparkrun.api.proxy import _ops
+
+    monkeypatch.setattr(_ops, "_running_engine", lambda sctx: ProxyEngine(state_dir=engine.state_dir))
+    results = []
+    old, spawned = _restart_harness(engine, procs, monkeypatch, during_launch=lambda: results.append(_ops.stop()))
+    assert engine._restart_proxy() is None
+    assert results[0].stopped
+    (new,) = spawned
+    new.wait(timeout=10)
+    assert engine.get_state() is None
+
+
+def test_classify_exit_reads_stop_before_restarting(engine, procs):
+    """`restarting` + `stop_requested` is a stop: a restart never commits over one."""
+    old = _sleeper()
+    procs.append(old)
+    engine._save_state(old.pid)
+    engine._mark_state(restarting=True, stop_requested=True)
+    old.terminate()
+    old.wait(timeout=10)
+    assert engine._classify_exit(old.pid, None) == ("stopped", None)
+
+
+def test_finish_foreground_leaves_an_in_flight_restarts_record(engine, procs):
+    old = _sleeper()
+    procs.append(old)
+    engine._save_state(old.pid)
+    engine._mark_state(restarting=True, stop_requested=True)
+    engine._finish_foreground({old.pid}, old.pid, None, terminate=False)
+    assert engine.get_state()["stop_requested"] is True
+
+
+def test_dead_restarter_does_not_hold_the_record(engine, procs):
+    """A restart whose process died (Ctrl-C mid-wait) no longer counts as in flight."""
+    from sparkrun.core.process_identity import process_identity
+
+    gone = _sleeper()
+    procs.append(gone)
+    identity = process_identity(gone.pid)
+    gone.terminate()
+    gone.wait(timeout=10)
+    old = _sleeper()
+    procs.append(old)
+    engine._save_state(old.pid)
+    engine._mark_state(restarting=True, restarter=identity)
+    assert not engine._restart_in_flight()
+
+
+def test_record_rewritten_after_removal_keeps_the_instance(engine, procs, monkeypatch):
+    """Discovery follows the gateway by instance_id; a new one silently ends model sync."""
+    old, spawned = _restart_harness(engine, procs, monkeypatch)
+    instance = engine.get_state()["instance_id"]
+    real_await = engine._await_exit
+
+    def await_then_remove(pid, timeout):
+        ok = real_await(pid, timeout)
+        engine.state_file.unlink()
+        return ok
+
+    monkeypatch.setattr(engine, "_await_exit", await_then_remove)
+    assert engine._restart_proxy() is not None
+    assert engine.get_state()["instance_id"] == instance
+
+
+def test_rejected_config_is_not_reapplied(engine, procs, monkeypatch):
+    """After a rollback, sweeps must not take the healthy gateway down to retry the same config."""
+    old, spawned = _restart_harness(engine, procs, monkeypatch)
+    _write_previous(engine, ["served-before"])
+    rejected = yaml.safe_load(engine.config_path.read_text())
+    launches = []
+
+    def launch(cmd, env):
+        launches.append(1)
+        if len(launches) == 1:
+            return None
+        new = _sleeper()
+        procs.append(new)
+        return new.pid
+
+    monkeypatch.setattr(engine, "_launch_background", launch)
+    assert engine._restart_proxy() is not None and engine.restart_rolled_back
+    assert engine._was_rejected(rejected)
+    assert not engine._was_rejected({"model_list": [{"model_name": "something-else"}]})
