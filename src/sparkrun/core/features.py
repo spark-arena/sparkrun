@@ -440,6 +440,20 @@ FEATURE_PLUGIN_COLDSNAP = register_feature(
 )
 
 
+FEATURE_PLATFORM_JETSON = register_feature(
+    FeatureFlag(
+        name="platform.jetson",
+        description="NVIDIA Jetson support: detection, platforms, setup checks and the jetson-orin registries (on for alpha)",
+        channel_defaults={CHANNEL_ALPHA: True},
+        default=False,
+    )
+)
+
+FEATURE_SETUP_JETSON_STACK = register_feature(
+    FeatureFlag("setup.steps.jetson_stack", "Check Jetson L4T and NVIDIA container prerequisites", default=True)
+)
+
+
 FEATURE_REGISTRY_LIL = register_feature(
     FeatureFlag(
         name="registry.lil",

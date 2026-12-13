@@ -12,6 +12,15 @@ first tagged release containing them, regardless of their original commit date.
 
 ### Added
 
+- NVIDIA Jetson support as a bundled plugin, on for the alpha channel
+  (`platform.jetson`). A read-only device-tree probe recognizes Jetson Orin and
+  Thor boards, measures their shared memory, and reports one GPU with compute
+  capability 8.7 / 11.0; `jetson-orin` and `jetson-thor` platforms select a
+  Jetson setup plan (Docker access, container toolkit, scoped sudoers, and a
+  Jetson software check). Recipes for Orin come from the `jetson-orin` and
+  `jetson-orin-experimental` registries, the `jetson-orin/` tree of the Spark
+  Arena recipe registry. No default images: Jetson recipes name the container
+  they were tested with.
 - LiteLLM restarts no longer close the proxy port. The supervising sparkrun
   process owns the public port and relays it to LiteLLM on a private loopback
   port; a model change starts the new LiteLLM beside the old one, switches new

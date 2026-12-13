@@ -3250,6 +3250,37 @@ nothing lil-specific.
   (`VllmRuntimeBase.structured_revision_args`; not for GGUF `repo:quant` or pre-placed weights). This was a general gap, found by the parity run: without it a
   command-less pinned recipe dies offline with `LocalEntryNotFoundError`.
 
+### NVIDIA Jetson (`plugins/jetson/`, flag `platform.jetson`, alpha)
+
+Ported from the jetsonrun prototype. Detection is the plugin's
+`register_hardware_probe` fragment (device-tree `model` / module ids in
+`compatible`, `MemTotal`, L4T release), never the hostname or a bare Tegra id.
+Four things are easy to break:
+
+- **`nvidia-smi` names the same GPU.** On an Orin it reports `Orin (nvgpu)`
+  (slug `orin-(nvgpu)`, memory `[N/A]`). The enricher replaces every integrated
+  entry (`is_integrated_gpu`: known model or `smi_prefixes`) with one
+  `jetson-orin` accelerator, or the board reports two GPUs. The probed compute
+  capability is carried over as the cross-check.
+- **Memory is measured**, the smaller of `MemTotal` and any GPU figure. A family
+  spans 4 GB to 64 GB boards, and `memory_gb` is what recipe `overrides:` select
+  on (stock 8 GB Orin Nano 7.31, `jetson-orin-slim` ~7.75, 16 GB NX ~15.3).
+- **Compute capability and `unified-memory` are declared** (`default_compute_capability`,
+  `declared_capabilities`), as for GB10; without them `arch` resolved to nothing.
+- **Platforms register with `prepend=True`**, ahead of nvidia-generic, which
+  claims any NVIDIA accelerator.
+
+No `default_image` / runtime flags / env by design: Jetson software moves with
+JetPack, so recipes name the container they were qualified with, and a healthy
+board validates silently (the prototype's always-on JetPack warning is gone).
+The setup plans add `nvidia_container` and `sudoers` (the drop-caches rule an
+8 GB board needs before launch); `earlyoom` stays out. The plugin declares
+`jetson-orin` / `jetson-orin-experimental` (hidden): the `jetson-orin/{official,
+experimental}-recipes` paths of `spark-arena/recipe-registry`, recipes only, so the
+repo's top-level DGX Spark recipes, tuning and mods are never served to a Jetson
+through them. Docker GPU access on L4T R39 (CDI vs `--gpus` vs the `nvidia`
+runtime) is still to be qualified on hardware.
+
 ### ssh / exec (`plugins/connect/`, flags `cli.ssh` / `cli.exec`, beta/alpha)
 
 The `connect` plugin is on by default and owns two commands, each behind its own
