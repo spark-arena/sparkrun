@@ -217,10 +217,10 @@ STATUS_SKIP = "skip"
 #: makes "when do we rebuild?" a fact rather than a judgement call. Pinning
 #: (the ``core.tooling`` philosophy) means a given sparkrun version always
 #: measures with a known image, so two runs a month apart are comparable.
-#: Kept in step with ``docker/rdma-test/image.env`` by
-#: ``tests/test_rdma_image.py``. Overridable — the hosts that most need this
-#: command are the ones that can least reach GHCR.
-DEFAULT_RDMA_TEST_IMAGE = "ghcr.io/spark-arena/sparkrun-rdma-test:nccl-2.31.2-1"
+#: Published independently by https://github.com/spark-arena/sparkrun-rdma-test.
+#: Packaging revisions allow image updates between NCCL releases. Overridable
+#: for hosts that cannot reach GHCR.
+DEFAULT_RDMA_TEST_IMAGE = "ghcr.io/spark-arena/sparkrun-rdma-test:nccl-2.31.2-1-r1"
 
 #: Container name on every host. Fixed rather than random so an interrupted
 #: run's leftovers are reclaimed by the next one instead of accumulating.
