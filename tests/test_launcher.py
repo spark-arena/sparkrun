@@ -1228,16 +1228,12 @@ def test_launch_inference_metadata_failure_aborts_before_submission(monkeypatch,
     runtime.run.assert_not_called()
 
 
-@pytest.mark.usefixtures("remote_cache_paths")
-def test_launch_inference_records_cluster_and_ssh_user(monkeypatch, tmp_path):
-    """Every metadata write carries the launch's cluster name and SSH user.
+def _stub_launch_inference(monkeypatch, tmp_path, *, recipe_attrs=None, registry_manager=None, tuning_sync=None, **launch_kwargs):
+    """Run launch_inference against stubs; return the save_job_metadata kwargs.
 
-    That is what lets ``stop`` / ``logs`` addressed by cluster_id connect the
-    way the launch did instead of as the control node's own login (issue #277).
-    Asserted across *all* the save calls because each one rewrites the file
-    wholesale: a site that forgot to forward them would erase them a phase
-    later, and the symptom (a teardown that can't authenticate) would look
-    nothing like the cause.
+    *recipe_attrs* override the stub recipe's attributes; *registry_manager*
+    is what the stub config's ``get_registry_manager()`` returns;
+    *tuning_sync* replaces ``sync_registry_tuning``.
     """
     from sparkrun.core import launcher
     from sparkrun.core.cluster_manager import ClusterDefinition
@@ -1277,7 +1273,7 @@ def test_launch_inference_records_cluster_and_ssh_user(monkeypatch, tmp_path):
             },
         )(),
     )
-    monkeypatch.setattr("sparkrun.tuning.sync.sync_registry_tuning", lambda *a, **kw: 0)
+    monkeypatch.setattr("sparkrun.tuning.sync.sync_registry_tuning", tuning_sync or (lambda *a, **kw: 0))
     monkeypatch.setattr("sparkrun.tuning.distribute.distribute_tuning_to_hosts", lambda *a, **kw: [])
 
     class _Cfg:
@@ -1290,7 +1286,7 @@ def test_launch_inference_records_cluster_and_ssh_user(monkeypatch, tmp_path):
         ssh_user = "cluster-user"
 
         def get_registry_manager(self):
-            return None
+            return registry_manager
 
     class _Recipe:
         runtime = "stub"
@@ -1325,22 +1321,96 @@ def test_launch_inference_records_cluster_and_ssh_user(monkeypatch, tmp_path):
             self_outer = self
             return _CC()
 
-    launch_inference(
-        recipe=_Recipe(),
-        runtime=_StubRuntime(),
-        host_list=["nv-host"],
-        overrides={},
-        config=_Cfg(),
-        cluster=ClusterDefinition(name="lab", hosts=["nv-host"]),
-        is_solo=True,
-        dry_run=False,
-        sync_tuning=False,
-    )
+    recipe = _Recipe()
+    for key, value in (recipe_attrs or {}).items():
+        setattr(recipe, key, value)
+    kwargs = {
+        "overrides": {},
+        "config": _Cfg(),
+        "cluster": ClusterDefinition(name="lab", hosts=["nv-host"]),
+        "is_solo": True,
+        "dry_run": False,
+        "sync_tuning": False,
+    }
+    kwargs.update(launch_kwargs)
+    launch_inference(recipe=recipe, runtime=_StubRuntime(), host_list=["nv-host"], **kwargs)
+    return save_kwargs
+
+
+@pytest.mark.usefixtures("remote_cache_paths")
+def test_launch_inference_records_cluster_and_ssh_user(monkeypatch, tmp_path):
+    """Every metadata write carries the launch's cluster name and SSH user.
+
+    That is what lets ``stop`` / ``logs`` addressed by cluster_id connect the
+    way the launch did instead of as the control node's own login (issue #277).
+    Asserted across *all* the save calls because each one rewrites the file
+    wholesale: a site that forgot to forward them would erase them a phase
+    later, and the symptom (a teardown that can't authenticate) would look
+    nothing like the cause.
+    """
+    save_kwargs = _stub_launch_inference(monkeypatch, tmp_path)
 
     assert save_kwargs, "save_job_metadata should have been called"
     for kwargs in save_kwargs:
         assert kwargs.get("cluster_name") == "lab"
         assert kwargs.get("ssh_user") == "cluster-user"
+
+
+class _TuningSyncRecorder:
+    """Records the calls a launch makes to sync_registry_tuning."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, registry_mgr, runtime, **kw):
+        self.calls.append((registry_mgr, kw.get("registry_name")))
+        return 0
+
+
+def _launch_recording_tuning(monkeypatch, tmp_path, **kwargs):
+    recorder = _TuningSyncRecorder()
+    _stub_launch_inference(monkeypatch, tmp_path, tuning_sync=recorder, **kwargs)
+    return recorder.calls
+
+
+@pytest.mark.usefixtures("remote_cache_paths")
+def test_registry_tuning_syncs_for_a_recipe_without_mods(monkeypatch, tmp_path):
+    """A registry recipe without mods still gets its registry's tuning (issue #351).
+
+    The manager used to be resolved only inside the mods block and api.run
+    passes none, so such recipes silently ran with untuned kernels since 0.3.0.
+    """
+    manager = object()
+    calls = _launch_recording_tuning(
+        monkeypatch, tmp_path, recipe_attrs={"source_registry": "reg"}, registry_manager=manager, sync_tuning=True
+    )
+    assert calls == [(manager, "reg")]
+
+
+@pytest.mark.usefixtures("remote_cache_paths")
+def test_registry_tuning_prefers_the_context_manager(monkeypatch, tmp_path):
+    """The manager that resolved and trusted the recipe (sctx's) is the one that syncs."""
+    from unittest.mock import MagicMock
+
+    sctx = MagicMock()
+    sctx.for_cluster.return_value = sctx
+    sctx.registry_manager = object()
+    calls = _launch_recording_tuning(
+        monkeypatch,
+        tmp_path,
+        recipe_attrs={"source_registry": "reg"},
+        registry_manager=None,
+        sync_tuning=True,
+        sctx=sctx,
+    )
+    assert calls == [(sctx.registry_manager, "reg")]
+
+
+@pytest.mark.usefixtures("remote_cache_paths")
+@pytest.mark.parametrize("kwargs", [{"sync_tuning": False}, {"sync_tuning": True, "dry_run": True}])
+def test_registry_tuning_gates_still_apply(monkeypatch, tmp_path, kwargs):
+    calls = _launch_recording_tuning(monkeypatch, tmp_path, recipe_attrs={"source_registry": "reg"}, registry_manager=object(), **kwargs)
+    assert calls == []
 
 
 # ---------------------------------------------------------------------------

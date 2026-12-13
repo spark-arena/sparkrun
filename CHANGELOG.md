@@ -53,6 +53,11 @@ first tagged release containing them, regardless of their original commit date.
 
 ### Fixed
 
+- Registry recipes without `mods` get their registry's tuning configs again. The
+  launch resolved the registry manager only while resolving mods, and `run`,
+  `benchmark` and `proxy load` passed none, so since 0.3.0 such recipes ran with
+  untuned fused-MoE kernels and nothing said so. Expect different kernel configs
+  (and benchmark numbers) for affected vLLM / SGLang recipes (#351).
 - The image ENTRYPOINT check now runs on a solo host that refuses SSH to itself,
   so an image whose entrypoint consumes sparkrun's command (`ENTRYPOINT ["vllm",
   "serve"]`) is refused before launch instead of dying under the first hook with

@@ -1246,7 +1246,9 @@ def launch_inference(
         transfer_mode: Resource transfer mode override (None = "auto").
         transfer_interface: Network interface for transfers (cx7 or mgmt; None = cx7 default).
         recipe_ref: Simplified recipe reference for display (e.g. @spark-arena/UUID).
-        registry_mgr: Optional registry manager; registry tuning sync is skipped when absent.
+        registry_mgr: Optional registry manager for mods and registry tuning sync.
+            Resolved from *sctx* or *config* when omitted; both are skipped only
+            when neither can supply one.
         auto_port: If True, auto-increment port when the desired port is in use.
         sync_tuning: Whether to sync tuning configs from registries.
         dry_run: Show what would be done without executing.
@@ -1595,9 +1597,17 @@ def launch_inference(
     # Resolve recipe.mods to pre_exec entries (builder-agnostic).
     # Part of preparation — surfaces resolution failures before any
     # builder/distribution work, and keeps the builder ignorant of mods.
-    if recipe.mods:
-        if registry_mgr is None and config is not None:
+    # Resolved once, for both consumers: mods here and the registry tuning sync
+    # in phase 4.  It used to be resolved only inside this mods block, and
+    # api.run passes none, so a registry recipe without mods silently ran with
+    # untuned kernels since 0.3.0 (issue #351).  Building one does no I/O.
+    if registry_mgr is None:
+        if sctx is not None:
+            registry_mgr = sctx.registry_manager
+        elif config is not None:
             registry_mgr = config.get_registry_manager()
+
+    if recipe.mods:
         if registry_mgr is not None:
             from sparkrun.core.mods import resolve_and_inject_mods
 
