@@ -132,6 +132,7 @@ def _make_fake_run_result(workload_id: str = "sparkrun_0123456789abcdef_aabbccdd
     rr.serve_port = 8000
     rr.metadata = {}
     rr.launch_result = None
+    rr.container_image = None
     rr.rc = 0
     rr.already_running = False
     return rr

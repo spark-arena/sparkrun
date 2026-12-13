@@ -9,6 +9,7 @@ from copy import deepcopy
 
 from sparkrun.benchmarking.metadata import public_benchmark_data
 from sparkrun.benchmarking._specification import validate_image_references, validate_job_specification
+from sparkrun.containers.digest import is_pinned
 
 _CONTEXT_FIELDS = {
     "category": "benchmark_category",
@@ -124,7 +125,11 @@ def capture_launch_context(execution, launch=None, metadata=None, *, container_i
         return candidate
     execution.container_image = image
     execution.recipe, execution.overrides, execution.runtime_info = recipe, overrides, runtime_info
-    execution.container_image_sha = execution.longterm_image_ref = None
-    execution.container_image_sha_pinned = execution.longterm_image_pinned = False
+    execution.container_image_sha = None
+    execution.container_image_sha_pinned = False
+    # Strategy-owned launches need not run a core builder. An immutable
+    # registry reference already identifies the measured image portably.
+    execution.longterm_image_ref = image if image and is_pinned(image) else None
+    execution.longterm_image_pinned = bool(execution.longterm_image_ref)
     execution.image_context_known = True
     return candidate

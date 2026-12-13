@@ -66,6 +66,25 @@ def test_resolve_image_sha_returns_none_on_failure(monkeypatch):
     assert result is None
 
 
+def test_resolve_image_sha_inspects_the_hosts_verified_registry_pin_binding(monkeypatch):
+    remote = "ghcr.io/spark-arena/sparkrun-flare@sha256:" + "a" * 64
+    image_id = "sha256:" + "b" * 64
+    calls = []
+
+    def resolve(image, host, **kwargs):
+        assert image == remote and host == "host1"
+        return image_id
+
+    def inspect(host, command, **kwargs):
+        calls.append(command)
+        return _make_remote_result(0, image_id, host)
+
+    monkeypatch.setattr("sparkrun.core.image_distribution.resolve_distributed_image", resolve)
+    monkeypatch.setattr("sparkrun.orchestration.primitives.run_command_on_host", inspect)
+    assert resolve_image_sha(remote, ["host1"]) == image_id
+    assert calls[0].endswith(image_id) and remote not in calls[0]
+
+
 def test_resolve_image_sha_returns_none_dry_run(monkeypatch):
     """Returns None immediately on dry_run without calling run_command_on_host."""
     called = []
@@ -170,6 +189,22 @@ def _make_minimal_recipe(container: str = "myimage:latest") -> MagicMock:
     recipe.source_registry = "reg"
     recipe.source_registry_url = ""
     return recipe
+
+
+def test_portable_measured_image_takes_precedence_over_local_resume_id():
+    import yaml
+
+    remote = "ghcr.io/spark-arena/sparkrun-flare@sha256:" + "a" * 64
+    result = BenchmarkExecution(
+        recipe=_make_minimal_recipe(remote),
+        container_image=remote,
+        container_image_sha="sha256:" + "b" * 64,
+        container_image_sha_pinned=True,
+    )
+    provenance = result.recipe_provenance()
+    assert provenance["container"] == remote
+    assert provenance["container_pinned"] is True
+    assert yaml.safe_load(provenance["text"])["container"] == remote
 
 
 def _make_bench_result_with_launch(recipe: MagicMock, builder_return: tuple) -> BenchmarkExecution:

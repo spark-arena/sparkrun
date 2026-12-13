@@ -11,6 +11,39 @@ from test_benchmark_startup_collection import bench_env as bench_env
 from test_benchmark_api_contract import scheduled_env as scheduled_env
 
 
+@pytest.mark.parametrize("private_handle", [False, True])
+def test_registry_pin_is_published_without_builder_and_survives_resume(scheduled_env, monkeypatch, private_handle):
+    import yaml
+    from sparkrun import api
+    from sparkrun.benchmarking.run_state import BenchmarkRunState
+
+    env = scheduled_env
+    remote = "ghcr.io/spark-arena/sparkrun-flare@sha256:" + "a" * 64
+    image_id = "sha256:" + "b" * 64
+    env.launch.container_image = env.run.return_value.container_image = remote
+    assert env.launch.builder is None
+    if not private_handle:
+        env.run.return_value.launch_result = None
+    monkeypatch.setattr("sparkrun.orchestration.primitives.resolve_image_sha", lambda *a, **kw: image_id)
+    command = env.fw.build_benchmark_command.side_effect
+    env.fw.build_benchmark_command.side_effect = lambda *a, **kw: [sys.executable, "-c", "raise SystemExit(1)"]
+    with pytest.raises(api.BenchmarkFailed, match="incomplete"):
+        api.benchmark(env.options, sctx=env.sctx)
+    state_path = next(env.sctx.config.cache_dir.glob("benchmarks/bench_*/state.yaml"))
+    state = BenchmarkRunState.load(state_path.parent.name, str(env.sctx.config.cache_dir))
+    assert state.extras["container_image_sha"] == image_id
+    assert state.extras["container_image_longterm_ref"] == remote
+    assert state.extras["container_image_longterm_pinned"] is True
+
+    env.fw.build_benchmark_command.side_effect = command
+    result = api.resume_benchmark(state_path.parent.name, sctx=env.sctx)
+    assert result.success and result.resumed
+    assert result.container_image_sha == image_id
+    published = yaml.safe_load(Path(result.outputs["yaml"]).read_text())["sparkrun_benchmark"]["recipe"]
+    assert yaml.safe_load(published["text"])["container"] == remote
+    assert published["container_pinned"] is True
+
+
 @pytest.mark.parametrize("resumed", [False, True])
 @pytest.mark.parametrize("private_handle", [False, True])
 @pytest.mark.parametrize("case", ["agree", "public_missing", "metadata_missing", "digest_alias", "public_conflict", "metadata_conflict"])

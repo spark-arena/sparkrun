@@ -571,6 +571,8 @@ class BenchmarkExecution:
 
     def recipe_provenance(self, *, resolve_image: bool = False) -> dict[str, Any]:
         """One effective recipe projection; hashes distinguish declared/effective input."""
+        from sparkrun.containers.digest import is_pinned
+
         launch_result = self.launch_result
         recipe = self.recipe or (launch_result.recipe if launch_result else None)
         if recipe is None:
@@ -588,6 +590,10 @@ class BenchmarkExecution:
             # Pre-resolved (and persisted) on first launch of this resumable run.
             recipe_container = self.longterm_image_ref
             container_pinned = self.longterm_image_pinned
+        elif container_image and is_pinned(container_image):
+            # A Docker image ID pins local resume, but cannot replace an
+            # already portable registry manifest pin in a published recipe.
+            container_pinned = True
         elif self.container_image_sha:
             recipe_container = self.container_image_sha
             container_pinned = self.container_image_sha_pinned

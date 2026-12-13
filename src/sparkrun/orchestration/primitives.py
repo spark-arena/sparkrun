@@ -895,11 +895,13 @@ def resolve_image_sha(
     """
     if dry_run or not hosts:
         return None
+    from sparkrun.core.image_distribution import resolve_distributed_image
     from sparkrun.utils.shell import quote as _q
 
-    cmd = "docker image inspect --format '{{.Id}}' %s" % _q(image_ref)
     for host in hosts:
         try:
+            resident = resolve_distributed_image(image_ref, host, ssh_kwargs=ssh_kwargs)
+            cmd = "docker image inspect --format '{{.Id}}' %s" % _q(resident)
             result = run_command_on_host(host, cmd, ssh_kwargs=ssh_kwargs, dry_run=False, quiet=True)
         except Exception:
             logger.debug("resolve_image_sha: exception on %s", host, exc_info=True)
