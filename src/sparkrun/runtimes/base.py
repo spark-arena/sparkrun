@@ -712,6 +712,23 @@ class RuntimePlugin(Plugin, ABC):
         """
         pass
 
+    def prepare_build(
+        self,
+        recipe: Recipe,
+        hosts: list[str],
+        config: SparkrunConfig | None = None,
+        dry_run: bool = False,
+        transfer_mode: str = "auto",
+        overrides: dict[str, Any] | None = None,
+    ) -> None:
+        """Prepare build-only assets without requiring an inference placement.
+
+        Existing preparation hooks remain the default. Runtimes with serving
+        topology checks can override this hook for independent build targets.
+        GPU capture and workload activation do not belong in either build hook.
+        """
+        self.prepare(recipe, hosts, config=config, dry_run=dry_run, transfer_mode=transfer_mode, overrides=overrides)
+
     def _pre_serve(
         self,
         hosts_containers: list[tuple[str, str]],

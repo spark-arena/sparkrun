@@ -124,6 +124,7 @@ class LocalExecutor(Executor):
     """
 
     executor_name = "local"
+    supports_build_preparation = True
 
     def open_runtime_metrics_reader(self, context, spec, *, cluster, ssh_kwargs):
         from sparkrun.orchestration.runtime_metrics import HostRuntimeMetricsReader

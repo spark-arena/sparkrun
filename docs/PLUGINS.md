@@ -529,6 +529,23 @@ require the same recipe trust authorization as executable recipe content, and
 their items must participate in the recipe fingerprint. Installing a plugin
 does not run its hook unless the recipe contains its registered key.
 
+Build hooks run after trust checks and before offline asset preflight, so the
+resources they declare are the resources preflight and distribution inspect.
+An image-only hook may disable `context.recipe.distribution_config.models.enabled`
+on that operation-local recipe without changing the reusable recipe.
+
+Executors opt into build-only preparation with
+`supports_build_preparation = True`. Docker and local provide this capability;
+subclasses inherit it, so a plugin Docker executor can retain its own selector
+and serving lifecycle. Executors with another control plane remain unsupported
+unless they explicitly implement the host asset-preparation contract.
+
+`api.build()` calls `RuntimePlugin.prepare_build(...)`. Its default delegates
+to `prepare(...)` for compatibility. A runtime with serving-only topology checks
+should override `prepare_build` to prepare assets for arbitrary selected build
+hosts, retaining full rank/topology validation in its inference path. Neither
+build hook may capture GPU state or activate serving workloads.
+
 ## Plugin settings that do not belong in a recipe
 
 A recipe is portable; operational policy for a given site is not. `plugins.<name>`

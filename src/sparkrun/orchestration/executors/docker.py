@@ -300,6 +300,7 @@ class DockerExecutor(Executor):
     """Docker-based executor for container operations."""
 
     executor_name = "docker"
+    supports_build_preparation = True
 
     def open_runtime_metrics_reader(self, context, spec, *, cluster, ssh_kwargs):
         from sparkrun.orchestration.runtime_metrics import HostRuntimeMetricsReader

@@ -59,7 +59,7 @@ def plan_build(options: BuildOptions, *, sctx=None) -> BuildPlan:
             host_hardware=cluster.hardware_for(hosts[0]),
             v=sctx.variables,
         )
-        if executor.executor_name not in {"docker", "local"}:
+        if not getattr(executor, "supports_build_preparation", False):
             raise SparkrunError("Build-only preparation is not supported by executor %r." % executor.executor_name)
         target = executor.resolve_target(dry_run=options.dry_run)
         target_overrides = target.overrides
@@ -145,6 +145,12 @@ def _prepare(options: BuildOptions, *, plan: BuildPlan, sctx, timeline) -> Build
     if plan.needs_image:
         validate_image_configuration(recipe, runtime, v=sctx.variables)
 
+    # Plugin-declared resources must be visible to offline preflight as well
+    # as distribution. Trust is checked before a hook can run.
+    context = prepare_build_context(BuildContext(options, plan, recipe, sctx))
+    if offline:
+        context["offline"] = True
+
     cc = recipe.cluster_config
     cache_dir = options.cache_dir or cluster.cache_dir
     local_cache = options.local_cache_dir or str(config.hf_cache_dir)
@@ -177,7 +183,7 @@ def _prepare(options: BuildOptions, *, plan: BuildPlan, sctx, timeline) -> Build
         mgmt_interface=cluster.mgmt_interface,
     )
     model_prefs = cluster.distribution.model
-    skip_model = skip_model or not model_prefs.enabled
+    skip_model = skip_model or not model_prefs.enabled or not recipe.distribution_config.models.enabled
     prefs = ModelDistributionPrefs(
         preserve_perms=options.preserve_model_perms if options.preserve_model_perms is not None else model_prefs.preserve_perms,
         skip_fan_out=options.skip_model_fan_out if options.skip_model_fan_out is not None else model_prefs.skip_fan_out,
@@ -203,10 +209,6 @@ def _prepare(options: BuildOptions, *, plan: BuildPlan, sctx, timeline) -> Build
 
     with timed(timeline, "build.environment"):
         logger.info("Preparing %s environment on %d host(s)", recipe.builder or plan.executor_target.executor, len(hosts))
-        context = prepare_build_context(BuildContext(options, plan, recipe, sctx))
-        if offline:
-            # Forced, not a default a caller's builder_context could undo.
-            context["offline"] = True
         prepared = prepare_images(
             recipe,
             runtime,
@@ -220,7 +222,7 @@ def _prepare(options: BuildOptions, *, plan: BuildPlan, sctx, timeline) -> Build
             needs_image=plan.needs_image,
             builder_context=context,
         )
-        runtime.prepare(
+        runtime.prepare_build(
             recipe,
             hosts,
             config=config,

@@ -356,6 +356,10 @@ class Executor(Plugin):
     # executors set False so the launch skips image distribution.
     needs_image: ClassVar[bool] = True
 
+    # Build-only preparation can use this executor without activating workloads.
+    # Host Docker/local implementations opt in; subclasses inherit the substrate.
+    supports_build_preparation: ClassVar[bool] = False
+
     # Status-discovery substrate.  Executors sharing a scope inspect *disjoint*
     # state on the *same* substrate (e.g. docker containers vs local pidfiles on
     # the SSH hosts) and are merged into one snapshot by

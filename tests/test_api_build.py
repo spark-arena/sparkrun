@@ -440,3 +440,45 @@ def test_offline_build_loads_named_recipe_offline(io, monkeypatch, tmp_path):
     monkeypatch.setattr(Recipe, "load", classmethod(load))
     api.plan_build(options(str(path), offline=True))
     assert loads == [True]
+
+
+def test_build_accepts_docker_subclass_capability_without_name_allowlist(io, monkeypatch):
+    from sparkrun.orchestration.executors.docker import DockerExecutor
+
+    class PluginDocker(DockerExecutor):
+        executor_name = "plugin-docker"
+
+    monkeypatch.setattr("sparkrun.orchestration.executor.resolve_executor", lambda **kw: PluginDocker())
+    monkeypatch.setattr("sparkrun.core.validation.validate_for_launch", lambda *a, **kw: ([], False))
+    plan = api.plan_build(options())
+    assert plan.executor_target.executor == "plugin-docker"
+    assert io == []
+
+
+def test_build_uses_runtime_build_hook_without_serving_preparation(io, monkeypatch):
+    from sparkrun.runtimes.vllm_distributed import VllmDistributedRuntime
+
+    calls = []
+    monkeypatch.setattr(VllmDistributedRuntime, "prepare", lambda *a, **kw: pytest.fail("serving preparation was called"))
+    monkeypatch.setattr(VllmDistributedRuntime, "prepare_build", lambda self, rec, hosts, **kw: calls.append(tuple(hosts)))
+    result = api.build(options(hosts=("h2",)))
+    assert calls == [("h2",)] and result.host_list == ("h2",)
+
+
+def test_build_hook_disabling_models_applies_before_offline_preflight(io, monkeypatch):
+    from sparkrun.core.recipe_items import FunctionalRecipeItemHandler, register_recipe_item, unregister_recipe_item
+
+    def images_only(context):
+        context.recipe.distribution_config.models.enabled = False
+
+    register_recipe_item("buildimages", FunctionalRecipeItemHandler(lambda v, r: v), owner="test.build", build_preparation=images_only)
+    preflights = []
+    monkeypatch.setattr("sparkrun.core.launcher._offline_preflight", lambda *a, **kw: preflights.append(kw))
+    try:
+        rec = recipe(buildimages={})
+        result = api.build(options(rec, offline=True))
+        assert len(preflights) == 1 and preflights[0]["skip_model"] is True
+        assert io[0][7]["skip_model"] is True and result.models == ()
+        assert rec.distribution_config.models.enabled is True
+    finally:
+        unregister_recipe_item("buildimages", owner="test.build")

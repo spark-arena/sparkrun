@@ -41,9 +41,23 @@ builder context `engine`. Additional context can be provided using
 a capsule itself requires explicit plugin support; launch-strategy hooks never
 run during build. See [plugin build hooks](PLUGINS.md#preparation-only-build-hooks).
 
-The initial supported executors are Docker and local. Delegating runtimes and
-other executors return an explicit unsupported error. Native executor and
-`uv-venv` feature flags still apply.
+Docker and local support image/environment builds, as do plugin subclasses that
+inherit their `supports_build_preparation` capability. Delegating runtimes and
+executors without that capability return an explicit unsupported error. Native
+executor and `uv-venv` feature flags still apply.
+
+Plugin build hooks can select an image role and declare an image-only operation.
+For example, the Flare plugin's `kind=serve` (default) and `kind=prepare` builder
+contexts prepare serving and Ignition images respectively:
+
+~~~sh
+sparkrun build flare-recipe.yaml --hosts spark-a --trust
+sparkrun build flare-recipe.yaml --hosts spark-a --trust --builder-option kind=prepare
+~~~
+
+These Flare build operations stage images without downloading checkpoint weights
+or acquiring/capturing a prepared core. Core acquisition and capture remain in
+`sparkrun flare prepare` and the Flare run lifecycle.
 
 ## Options and failures
 
