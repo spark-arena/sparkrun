@@ -295,3 +295,9 @@ def test_declares_the_jetson_orin_registries():
     assert {entry.url for entry in entries.values()} == {"https://github.com/spark-arena/recipe-registry"}
     # Recipes only: the repository's tuning, benchmark profiles and mods are DGX Spark's.
     assert all(not (e.tuning_subpath or e.benchmark_subpath or e.mods_subpath) for e in entries.values())
+
+
+def test_jetson_docker_default_is_the_nvidia_runtime():
+    """The GPU path L4T accepts; DGX Spark's --gpus default must not carry over."""
+    assert JetsonOrinPlatform().default_executor_config("docker") == {"gpu_access_mode": "runtime"}
+    assert JetsonOrinPlatform().default_executor_config("local") == {}

@@ -3278,8 +3278,14 @@ The setup plans add `nvidia_container` and `sudoers` (the drop-caches rule an
 `jetson-orin` / `jetson-orin-experimental` (hidden): the `jetson-orin/{official,
 experimental}-recipes` paths of `spark-arena/recipe-registry`, recipes only, so the
 repo's top-level DGX Spark recipes, tuning and mods are never served to a Jetson
-through them. Docker GPU access on L4T R39 (CDI vs `--gpus` vs the `nvidia`
-runtime) is still to be qualified on hardware.
+through them. **Docker GPU access is `--runtime nvidia`** (`gpu_access_mode: runtime`,
+`docker._nvidia_gpu_args`, the Jetson platform's executor default). Verified on
+an Orin Nano (L4T R39.2.1, toolkit 1.19.1): `--gpus` is refused (the toolkit
+runs in CSV mode and rejects the hook that flag invokes), no CDI spec ships,
+and the runtime gives `/dev/nvmap`, `/dev/nvgpu` and a working `cuInit`. So
+DGX Spark's `gpus` default must not reach a Jetson, `cdi_required` treats
+`runtime` like `gpus`, and `jetson_container` passes only when dockerd has the
+`nvidia` runtime registered.
 
 ### ssh / exec (`plugins/connect/`, flags `cli.ssh` / `cli.exec`, beta/alpha)
 

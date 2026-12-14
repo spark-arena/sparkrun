@@ -91,7 +91,7 @@ def _cdi_ctx() -> CheckContext:
     return CheckContext(cluster_name="mylab", multi_host=True, gpu_access_modes={"h1": "cdi"})
 
 
-@pytest.mark.parametrize("mode", ["gpus", " GPUS "])
+@pytest.mark.parametrize("mode", ["gpus", " GPUS ", "runtime"])
 @pytest.mark.parametrize(
     "facts",
     [
@@ -245,3 +245,19 @@ def test_no_hint_logged_when_unrecognized(caplog):
     with caplog.at_level(logging.ERROR, logger="test.cdi2"):
         log_launch_failure_hint(log, "some unrelated failure")
     assert caplog.records == []
+
+
+@pytest.mark.parametrize(
+    "gpus,visible",
+    [("all", "NVIDIA_VISIBLE_DEVICES=all"), ("device=0", "NVIDIA_VISIBLE_DEVICES=0"), ("0,1", "NVIDIA_VISIBLE_DEVICES=0,1")],
+)
+def test_runtime_mode_uses_the_nvidia_runtime(gpus, visible):
+    """Jetson (L4T) accepts only --runtime nvidia: --gpus is refused in CSV mode."""
+    from sparkrun.orchestration.executors.docker import _nvidia_gpu_args
+
+    args = _nvidia_gpu_args(gpus, "runtime")
+    assert args[:2] == ["--runtime", "nvidia"]
+    assert visible in args
+    assert "NVIDIA_DRIVER_CAPABILITIES=compute,utility" in args
+    assert "--gpus" not in args and "--device" not in args
+    assert _nvidia_gpu_args("", "runtime") == []  # no GPU request stays no GPU request

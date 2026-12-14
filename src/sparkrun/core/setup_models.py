@@ -79,15 +79,15 @@ class CheckContext:
         """Would a launch on *host* actually need a CDI spec?
 
         Only when the resolved ``gpu_access_mode`` is ``cdi`` — a cluster that
-        requests GPUs with ``--gpus`` never reads ``/etc/cdi/nvidia.yaml``, so a
-        missing or stale spec is not a gap for it.
+        requests GPUs with ``--gpus`` or ``--runtime nvidia`` never reads
+        ``/etc/cdi/nvidia.yaml``, so a missing or stale spec is not a gap for it.
 
         Fails **safe**: an unresolvable mode is treated as requiring CDI, which
         is the historical behavior (a missing spec is a hard failure). Unrecognized
         modes also require CDI, matching Docker's fallback.
         """
         # Match Docker's case/whitespace normalization and unknown-mode fallback.
-        return (self.gpu_access_modes.get(host) or GPU_ACCESS_CDI).strip().lower() != "gpus"
+        return (self.gpu_access_modes.get(host) or GPU_ACCESS_CDI).strip().lower() not in ("gpus", "runtime")
 
     def shares_host_ipc(self, host: str) -> bool:
         """Would a launch on *host* put the workload on the host IPC namespace?

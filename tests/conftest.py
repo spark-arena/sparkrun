@@ -359,6 +359,19 @@ _LOCALITY_BINDINGS = (
 
 
 @pytest.fixture(autouse=True)
+def plain_output_streams(monkeypatch):
+    """Output tests see the stream they wrote to, not the developer's terminal policy.
+
+    rich treats ``FORCE_COLOR`` / ``FORCE_TERMINAL`` / ``TTY_COMPATIBLE`` as
+    "this is a terminal" for *every* console, including one writing to a
+    ``StringIO``, so an exported ``FORCE_COLOR`` made plain-output tests receive
+    live-display control codes.
+    """
+    for name in ("FORCE_COLOR", "FORCE_TERMINAL", "TTY_COMPATIBLE"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def restart_handoff_by_default(monkeypatch):
     """Gateways restart in place unless a test opts into the relay.
 

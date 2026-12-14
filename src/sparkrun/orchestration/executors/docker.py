@@ -49,7 +49,13 @@ GPU_ACCESS_CDI = "cdi"
 #: flag, ``--gpus <spec>``.
 GPU_ACCESS_GPUS = "gpus"
 
-GPU_ACCESS_MODES = frozenset({GPU_ACCESS_CDI, GPU_ACCESS_GPUS})
+#: ``gpu_access_mode`` — run under the NVIDIA container runtime,
+#: ``--runtime nvidia`` with ``NVIDIA_VISIBLE_DEVICES``.  The only working
+#: spelling on Jetson (L4T), where the toolkit runs in CSV mode and refuses the
+#: hook ``--gpus`` invokes, and where no CDI spec is installed by default.
+GPU_ACCESS_RUNTIME = "runtime"
+
+GPU_ACCESS_MODES = frozenset({GPU_ACCESS_CDI, GPU_ACCESS_GPUS, GPU_ACCESS_RUNTIME})
 
 #: Used when ``gpu_access_mode`` is unset or unrecognised.  CDI is the portable
 #: choice and the only one some daemons accept (see :func:`_nvidia_gpu_args`);
@@ -93,7 +99,7 @@ DOCKER_IPC_DEFAULT = "shareable"
 def _nvidia_gpu_args(gpus: str | None, mode: str | None = None) -> list[str]:
     """Emit the NVIDIA GPU request flags for *gpus* in the given access *mode*.
 
-    Two spellings exist and neither works everywhere:
+    Three spellings exist and none works everywhere:
 
     - :data:`GPU_ACCESS_CDI` — ``--device nvidia.com/gpu=<id>`` (Container
       Device Interface).  The modern, portable path (Docker >= 25) and
@@ -104,6 +110,8 @@ def _nvidia_gpu_args(gpus: str | None, mode: str | None = None) -> list[str]:
       which is why some GB10 hosts do better on the classic flag.
     - :data:`GPU_ACCESS_GPUS` — ``--gpus <spec>``, the nvidia-container-runtime
       flag.  Passes the value straight through.
+    - :data:`GPU_ACCESS_RUNTIME` — ``--runtime nvidia`` plus
+      ``NVIDIA_VISIBLE_DEVICES``; what Jetson (L4T) accepts.
 
     Maps the ``gpus`` value for CDI — ``"all"`` → ``nvidia.com/gpu=all``;
     ``"device=0,1"`` / ``"0,1"`` → one ``--device`` per id.
@@ -124,6 +132,16 @@ def _nvidia_gpu_args(gpus: str | None, mode: str | None = None) -> list[str]:
     if resolved == GPU_ACCESS_GPUS:
         return ["--gpus", quote(gpus)]
     spec = gpus.strip().strip('"')
+    if resolved == GPU_ACCESS_RUNTIME:
+        devices = spec.removeprefix("device=") or "all"
+        return [
+            "--runtime",
+            "nvidia",
+            "-e",
+            quote("NVIDIA_VISIBLE_DEVICES=%s" % devices),
+            "-e",
+            "NVIDIA_DRIVER_CAPABILITIES=compute,utility",
+        ]
     if not spec or spec == "all":
         return ["--device", "nvidia.com/gpu=all"]
     spec = spec.removeprefix("device=")

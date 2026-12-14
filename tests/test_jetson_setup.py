@@ -9,7 +9,7 @@ import pytest
 from sparkrun.core.config import SparkrunConfig
 from sparkrun.core.hardware import AcceleratorSpec, HostHardware, default_dgx_spark_hardware
 from sparkrun.core.setup_actions import SetupActionContext
-from sparkrun.core.setup_models import CheckContext, HostState, OK, WARN, SKIP
+from sparkrun.core.setup_models import CheckContext, HostState, FAIL, OK, WARN, SKIP
 from sparkrun.core.setup_steps import build_setup_plan, apply_setup_step, evaluate_host, setup_probe_script
 from sparkrun.orchestration.ssh import RemoteResult
 
@@ -84,10 +84,10 @@ def test_explicit_enable_cannot_qualify_jetson_hardware(key, monkeypatch):
 def test_jetson_plugin_checks_hardware_without_nvidia_smi(monkeypatch):
     plugin(monkeypatch)
     state, ctx = state_context(jetson_hardware(), CHECK_GPU_PRESENT="0", CHECK_JETSON_L4T="R36 test fixture", CHECK_JETSON_RUNTIME="1")
-    ctx.gpu_access_modes["h1"] = "gpus"
+    ctx.gpu_access_modes["h1"] = "runtime"
     items = {i.key: i for i in evaluate_host(state, ctx)}
     assert items["jetson_release"].status == OK
-    assert items["jetson_container"].status == WARN
+    assert items["jetson_container"].status == WARN  # Docker's registered runtimes unknown
     # The container toolkit check is part of the Jetson docker plan; earlyoom
     # (a DGX Spark policy) is not.
     assert "nvidia_ctk" in items
@@ -199,3 +199,21 @@ def test_new_enabled_core_step_does_not_join_jetson_plan(monkeypatch):
     state, context = state_context(jetson_hardware())
     entry = next(row for row in build_setup_plan(state, context) if row.step.key == "new_core_step")
     assert not entry.selected and "not included" in entry.reason
+
+
+@pytest.mark.parametrize(
+    "mode,registered,expected",
+    [
+        ("runtime", "1", OK),  # what the board this was qualified on reports
+        ("runtime", "0", FAIL),  # dockerd has no "nvidia" runtime: --runtime nvidia fails
+        ("gpus", "1", FAIL),  # the L4T toolkit refuses the hook --gpus uses
+    ],
+)
+def test_jetson_container_access_by_mode(monkeypatch, mode, registered, expected):
+    plugin(monkeypatch)
+    state, ctx = state_context(
+        jetson_hardware(), CHECK_JETSON_L4T="R39 fixture", CHECK_JETSON_RUNTIME="1", CHECK_JETSON_DOCKER_RUNTIME=registered
+    )
+    ctx.gpu_access_modes["h1"] = mode
+    items = {i.key: i for i in evaluate_host(state, ctx)}
+    assert items["jetson_container"].status == expected

@@ -17,6 +17,11 @@ if command -v dpkg-query >/dev/null 2>&1; then
     echo "CHECK_JETSON_JETPACK=$(dpkg-query --show --showformat='${Version}' nvidia-jetpack 2>/dev/null || true)"
 fi
 command -v nvidia-container-runtime >/dev/null 2>&1 && echo "CHECK_JETSON_RUNTIME=1" || echo "CHECK_JETSON_RUNTIME=0"
+# Whether dockerd has the runtime registered (daemon.json "runtimes"), which
+# `--runtime nvidia` needs; unknown when docker is not usable yet.
+if docker_runtimes=$(docker info --format '{{json .Runtimes}}' 2>/dev/null); then
+    case "$docker_runtimes" in *'"nvidia"'*) echo "CHECK_JETSON_DOCKER_RUNTIME=1" ;; *) echo "CHECK_JETSON_DOCKER_RUNTIME=0" ;; esac
+fi
 """
 
 
@@ -45,6 +50,14 @@ def _check_container(state, context):
             "CDI spec present; target compatibility still needs validation" if available else "CDI requested but toolkit/spec unavailable",
             "Validate CDI with a container qualified for this JetPack/L4T release; automatic CDI generation is not enabled for Jetson",
         )
+    if mode == "gpus":
+        return CheckItem(
+            "jetson_container",
+            "Jetson container GPU access",
+            FAIL,
+            "gpu_access_mode gpus: the L4T toolkit (CSV mode) refuses the hook --gpus uses",
+            "Use gpu_access_mode runtime (the Jetson default): -o gpu_access_mode=runtime, or remove the override",
+        )
     if state.facts.get("CHECK_JETSON_RUNTIME") != "1":
         return CheckItem(
             "jetson_container",
@@ -53,12 +66,21 @@ def _check_container(state, context):
             "nvidia-container-runtime not found",
             "Install the NVIDIA container runtime appropriate for the target's JetPack/L4T release",
         )
+    registered = state.facts.get("CHECK_JETSON_DOCKER_RUNTIME")
+    if registered == "0":
+        return CheckItem(
+            "jetson_container",
+            "Jetson container runtime",
+            FAIL,
+            "Docker has no 'nvidia' runtime registered",
+            "Register it with: sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker",
+        )
     return CheckItem(
         "jetson_container",
         "Jetson container runtime",
-        WARN,
-        "runtime present; container GPU access has not been validated",
-        "Verify the selected executor GPU options with a container qualified for this JetPack/L4T release",
+        OK if registered == "1" else WARN,
+        "nvidia runtime registered with Docker" if registered == "1" else "runtime present; Docker's registered runtimes unknown",
+        "Make Docker usable without sudo so the registration can be checked",
     )
 
 

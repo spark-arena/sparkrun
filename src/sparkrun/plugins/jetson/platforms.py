@@ -78,6 +78,11 @@ class _JetsonPlatform(HardwarePlatformPlugin):
     def default_compute_capability(self, accelerator: AcceleratorSpec) -> str | None:
         return self.family_compute_capability if self.matches_accelerator(accelerator) else None
 
+    def default_executor_config(self, executor_name: str) -> dict[str, object]:
+        # The NVIDIA runtime is the one GPU path L4T accepts: its toolkit runs in
+        # CSV mode and refuses the hook behind --gpus, and no CDI spec ships.
+        return {"gpu_access_mode": "runtime"} if executor_name == "docker" else {}
+
     def default_max_gpu_memory_utilization(self, accelerator: AcceleratorSpec) -> float | None:
         # Scheduling and fit budget, not a serve flag: the OS and the container
         # runtime share the same memory as the GPU.
