@@ -52,8 +52,11 @@ def _make_process_runner(returncodes: list[int]):
                                 "context_size": depth,
                                 "prompt_size": 2048,
                                 "response_size": 32,
-                                "is_context_prefill_phase": False,
+                                "is_context_prefill_phase": prefill,
+                                "pp_throughput": {"mean": 100.0, "values": [100.0] * 3},
+                                "tg_throughput": {"mean": 10.0, "values": [10.0] * 3},
                             }
+                            for prefill in ([True, False] if depth else [False])
                         ],
                     }
                 )
@@ -324,7 +327,8 @@ def test_run_schedule_resume_warmup_rule(tmp_path: Path):
     state.completed_indices = [0, 1]
     state.save(str(tmp_path))
     for idx in (0, 1):
-        (state.runs_dir(str(tmp_path)) / ("%03d_d%d_c1.json" % (idx, idx))).write_text("{}")
+        artifact = state.runs_dir(str(tmp_path)) / ("%03d_d%d_c1.json" % (idx, idx))
+        _make_process_runner([0])(["fixture", "--save-result", str(artifact)])
 
     fw = LlamaBenchyFramework()
     call_args_list: list[dict[str, Any]] = []
@@ -509,3 +513,54 @@ def test_default_coverage_preserves_noncontiguous_successes_across_resume(tmp_pa
     assert len(resumed.consolidated["runs"]) == 5
     for idx, data in artifacts.items():
         assert (state.runs_dir(str(tmp_path)) / ("%03d.json" % idx)).read_bytes() == data
+
+
+def test_zero_exit_with_partial_llama_measurements_fails_task(tmp_path):
+    fw = LlamaBenchyFramework()
+    tasks = _make_tasks(1)
+    state = _make_state(tmp_path, n_tasks=1)
+    runner = _make_process_runner([0])
+
+    def partial(cmd, **kwargs):
+        runner(cmd, **kwargs)
+        path = Path(cmd[cmd.index("--save-result") + 1])
+        data = json.loads(path.read_text())
+        for row in data["benchmarks"]:
+            for field in ("pp_throughput", "tg_throughput"):
+                row[field]["values"] = row[field]["values"][:1]
+        path.write_text(json.dumps(data))
+        return 0
+
+    ui = BenchmarkProgressUI(total_tasks=1, benchmark_id=state.benchmark_id, fw=fw)
+    with ui, patch("sparkrun.benchmarking.scheduler.run_benchmark_process", side_effect=partial):
+        result = run_schedule(
+            fw=fw,
+            tasks=tasks,
+            state=state,
+            target_url="http://localhost:8000/v1",
+            model="org/model",
+            timeout=None,
+            task_events=ui,
+            cache_dir=str(tmp_path),
+            exit_on_first_fail=True,
+        )
+    assert not result.success
+    assert state.completed_indices == [] and state.failed_indices == [0]
+    assert result.consolidated["benchmarks"] == []
+
+
+def test_resume_requeues_previously_completed_partial_measurements(tmp_path):
+    from sparkrun.benchmarking.scheduler import _collect_completed_results
+
+    fw = LlamaBenchyFramework()
+    task = _make_tasks(1)[0]
+    state = _make_state(tmp_path, n_tasks=1)
+    state.completed_indices = [0]
+    path = state.runs_dir(str(tmp_path)) / "000_d0_c1.json"
+    _make_process_runner([0])(["fixture", "--save-result", str(path)])
+    data = json.loads(path.read_text())
+    data["benchmarks"][0]["tg_throughput"]["values"] = [10.0]
+    path.write_text(json.dumps(data))
+    assert _collect_completed_results(fw, [task], state, str(tmp_path))["benchmarks"] == []
+    assert state.completed_indices == [] and state.failed_indices == [0]
+    assert path.exists()  # Preserve the rejected artifact for diagnosis until retried.

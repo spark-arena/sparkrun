@@ -76,6 +76,7 @@ def bench_env(tmp_path, monkeypatch):
     fw.apply_session_warmup_state.side_effect = lambda args, **kw: dict(args)
     fw.consolidate_per_task_results.side_effect = lambda rows: rows[0] if rows else {}
     fw.consolidated_coverage_keys.return_value = None
+    fw.task_result_error.return_value = None
     monkeypatch.setattr("sparkrun.orchestration.primitives.resolve_image_sha", lambda *a, **kw: None)
     fw.estimate_test_count.return_value = None
     fw.build_benchmark_command.side_effect = lambda target_url, model, args, result_file: _artifact_command(result_file, rows)

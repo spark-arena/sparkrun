@@ -89,8 +89,11 @@ def _collect_completed_results(fw, tasks, state, cache_dir) -> dict[str, Any]:
         if task.index not in state.completed_indices:
             continue
         path = _task_result_path(fw, task, state, cache_dir)
-        if read_task_result(path) is None:
-            state.mark_failed(task.index, "missing or invalid result artifact")
+        artifact = read_task_result(path)
+        error = "missing or invalid result artifact" if artifact is None else fw.task_result_error(task, artifact)
+        if error:
+            logger.warning("Task %d (%s): rejecting saved result: %s", task.index, task.label, error)
+            state.mark_failed(task.index, error)
         else:
             paths.append(path)
     return consolidate_results(paths, fw)
@@ -279,6 +282,10 @@ def run_schedule(
 
                 duration_s = time.monotonic() - t_start
                 artifact = read_task_result(result_file) if rc == 0 else None
+                result_error = "missing or invalid result artifact" if artifact is None else fw.task_result_error(task, artifact)
+                if rc == 0 and result_error:
+                    logger.warning("Task %d (%s): rejecting result: %s", idx, task.label, result_error)
+                    artifact = None
                 observation.finish(artifact, success=artifact is not None)
                 if rc == 0 and artifact is not None:
                     state.mark_completed(idx)
@@ -289,7 +296,7 @@ def run_schedule(
                     session_first_task = False
                 else:
                     failed_this_run.add(idx)
-                    state.mark_failed(idx, "exit code %d" % rc if rc else "missing or invalid result artifact")
+                    state.mark_failed(idx, "exit code %d" % rc if rc else result_error)
                     state.save(cache_dir)
                     task_events.end_task(idx, success=False, duration_s=duration_s)
                     if exit_on_first_fail:

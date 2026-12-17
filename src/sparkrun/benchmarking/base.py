@@ -295,6 +295,14 @@ class BenchmarkingPlugin(Plugin, ABC):
         """
         return ""
 
+    def task_result_error(self, task: "BenchTask", result: dict[str, Any]) -> str | None:
+        """Reject an incomplete task artifact despite a successful tool exit.
+
+        Called for new results and previously completed artifacts on resume.
+        Return a reason to keep the task pending; default accepts usable JSON.
+        """
+        return None
+
     def consolidate_per_task_results(self, per_task_jsons: list[dict[str, Any]]) -> dict[str, Any]:
         """Consolidate per-task JSON dicts into a single framework-shaped dict.
 

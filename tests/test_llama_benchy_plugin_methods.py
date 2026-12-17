@@ -6,6 +6,8 @@ generic aggregator / progress_ui modules.
 
 from __future__ import annotations
 
+import pytest
+
 from sparkrun.benchmarking.llama_benchy import LlamaBenchyFramework
 from sparkrun.benchmarking.scheduler import BenchTask
 
@@ -205,3 +207,55 @@ def test_progress_table_spec_format_cell_floats_and_ints():
     assert spec.format_cell(None, columns["tg t/s"]) == "…"
     assert spec.format_cell(4096, columns["depth"]) == "4096"
     assert spec.format_cell(1, columns["runs"]) == "1"
+
+
+def _measurement_task(depth=65535, prefix=True):
+    return BenchTask(
+        0, "measurement", {"pp": [2048], "tg": [128], "depth": [depth], "concurrency": [5], "runs": 3, "prefix_caching": prefix}
+    )
+
+
+def _measurement_rows(depth=65535, prefix=True):
+    return [
+        {
+            "prompt_size": 2048,
+            "response_size": 128,
+            "context_size": depth,
+            "concurrency": 5,
+            "is_context_prefill_phase": prefill,
+            "pp_throughput": {"mean": 100.0, "values": [100.0] * 3},
+            "tg_throughput": {"mean": 10.0, "values": [10.0] * 3},
+        }
+        for prefill in ([True, False] if depth and prefix else [False])
+    ]
+
+
+@pytest.mark.parametrize("depth,prefix", [(0, True), (65535, True), (100000, False)])
+def test_complete_measurements_satisfy_task_contract(depth, prefix):
+    assert (
+        LlamaBenchyFramework().task_result_error(_measurement_task(depth, prefix), {"benchmarks": _measurement_rows(depth, prefix)}) is None
+    )
+
+
+@pytest.mark.parametrize("failure", ["null_inference", "partial_inference", "partial_context", "missing_context", "nan", "string"])
+def test_success_exit_artifacts_with_missing_repetitions_or_measurements_are_rejected(failure):
+    rows = _measurement_rows()
+    if failure == "null_inference":
+        rows[-1]["pp_throughput"] = rows[-1]["tg_throughput"] = None
+    elif failure == "partial_inference":
+        rows[-1]["tg_throughput"]["values"] = [10.0]
+    elif failure == "partial_context":
+        rows[0]["pp_throughput"]["values"] = [100.0]
+    elif failure == "missing_context":
+        rows = rows[1:]
+    elif failure == "nan":
+        rows[-1]["tg_throughput"]["values"][0] = float("nan")
+    else:
+        rows[-1]["tg_throughput"] = "not a metric"
+    assert LlamaBenchyFramework().task_result_error(_measurement_task(), {"benchmarks": rows})
+
+
+def test_requested_matrix_requires_each_prompt_and_generation_combination():
+    task = _measurement_task()
+    task.run_args["pp"] = [2048, 4096]
+    assert "missing" in LlamaBenchyFramework().task_result_error(task, {"benchmarks": _measurement_rows()})

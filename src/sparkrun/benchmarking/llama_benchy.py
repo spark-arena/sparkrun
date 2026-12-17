@@ -8,8 +8,10 @@ import csv
 import io
 import json
 import logging
+import math
 import shutil
 from collections import defaultdict
+from itertools import product
 from logging import Logger
 from typing import Any
 
@@ -528,6 +530,54 @@ class LlamaBenchyFramework(BenchmarkingPlugin):
         if not depth_list or not conc_list:
             return ""
         return "_d%d_c%d" % (int(depth_list[0]), int(conc_list[0]))
+
+    def task_result_error(self, task: BenchTask, result: dict[str, Any]) -> str | None:
+        """Require measured inference and every reported repetition, not just JSON."""
+        args = task.run_args
+        rows = result.get("benchmarks")
+        if not isinstance(rows, list):
+            return "missing benchmark measurements"
+        repeats = args.get("runs", 3)
+        if type(repeats) is not int or repeats < 1:
+            return "invalid requested repetition count"
+
+        def choices(key, default):
+            value = args.get(key, [default])
+            return value if isinstance(value, list) else [value]
+
+        def finite(value):
+            return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+        for pp, tg, depth, concurrency in product(choices("pp", 2048), choices("tg", 32), choices("depth", 0), choices("concurrency", 1)):
+            phases = (True, False) if depth > 0 and args.get("prefix_caching", True) else (False,)
+            for prefill in phases:
+                matches = [
+                    row
+                    for row in rows
+                    if isinstance(row, dict)
+                    and (row.get("prompt_size"), row.get("response_size"), row.get("context_size"), row.get("concurrency"))
+                    == (pp, tg, depth, concurrency)
+                    and bool(row.get("is_context_prefill_phase")) == prefill
+                ]
+                phase = "context prefill" if prefill else "inference"
+                if len(matches) != 1:
+                    return f"missing or duplicate {phase} measurement for pp={pp}, tg={tg}, depth={depth}, concurrency={concurrency}"
+                required = (["pp_throughput"] if pp > 0 or prefill else []) + (["tg_throughput"] if tg > 0 and not prefill else [])
+                if not required:
+                    return "task contains no requested token measurements"
+                for field in required:
+                    metric = matches[0].get(field)
+                    if not finite(metric.get("mean") if isinstance(metric, dict) else metric):
+                        return f"missing or invalid {phase} {field} measurement"
+                    # Older aggregate-only reports have no repetition inventory.
+                    # When values are present, every requested run must be measured.
+                    if isinstance(metric, dict) and "values" in metric:
+                        values = metric["values"]
+                        if not isinstance(values, list) or not all(finite(value) for value in values):
+                            return f"invalid {phase} {field} repetitions"
+                        if len(values) < repeats:
+                            return f"incomplete {phase} {field}: {len(values)}/{repeats} measured repetitions"
+        return None
 
     def consolidate_per_task_results(self, per_task_jsons: list[dict[str, Any]]) -> dict[str, Any]:
         """Merge per-task llama-benchy JSON dicts into one
