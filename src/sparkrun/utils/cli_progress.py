@@ -206,9 +206,18 @@ class ProgressDisplay:
             activity = self._activities.get(key)
             current = event.get("current")
             counted = event.get("unit") == "bytes" and type(current) in (int, float) and math.isfinite(current) and current >= 0
-            if not counted and activity is None:
-                return
             stage = event.get("stage")
+            if not counted:
+                if activity is None:
+                    return
+                if stage != "heartbeat" and stage != activity.stage:
+                    # A byte bar must not swallow a later opaque phase or its heartbeat logs.
+                    progress.remove_task(activity.task)
+                    del self._activities[key]
+                    if not self._activities and self._live:
+                        progress.stop()
+                        self._live = False
+                    return
             if stage == "heartbeat":
                 self._remember(event)
                 return
@@ -233,6 +242,7 @@ class ProgressDisplay:
                     else:
                         progress.reset(activity.task, total=total, completed=current)
                     activity.samples.clear()
+                    activity.last_print = float("-inf")
                 else:
                     progress.update(activity.task, total=total, completed=current)
                 activity.current, activity.total, activity.stage = current, total, stage

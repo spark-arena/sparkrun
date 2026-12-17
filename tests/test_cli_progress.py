@@ -271,3 +271,36 @@ def test_oci_relay_registry_bar_is_gone_before_model_download(output):
             assert display._progress.tasks[0].description == "Model download on 10.24.68.102"
             assert not any(t.description.startswith("OCI Relay") for t in display._progress.tasks)
     assert any(e.get("stage") == "complete" and e.get("status") == "succeeded" for e in seen)
+
+
+@pytest.mark.parametrize("interactive", [False, True])
+def test_opaque_phase_after_byte_progress_keeps_stage_and_heartbeat_visible(output, interactive):
+    stream, _ = output
+    events = []
+    with ProgressDisplay(console=Console(file=stream, force_terminal=interactive, width=160)) as display:
+        with operation_scope(state=OperationState(events=events.append, observers=[display])):
+            reporter = get_feedback("publication")
+            counter(reporter, "Checking publication bytes", 50)
+            task = display._progress.tasks[0]
+            reporter.progress("Uploading or reusing model blobs", stage="upload")
+            assert not display._activities and not display._live
+            assert not display._closed  # A phase transition is not a terminal result.
+            assert task.completed == 50
+            reporter.progress("Uploading model blobs: still running", stage="heartbeat")
+            counter(reporter, "Checking upload response", 10)
+            assert len(display._activities) == 1
+    assert "Uploading or reusing model blobs" in stream.getvalue()
+    assert "Uploading model blobs: still running" in stream.getvalue()
+    assert len(events) == 4  # Presentation must not invent completion feedback.
+
+
+def test_new_counter_phase_prints_immediately_even_inside_plain_throttle_interval(output):
+    stream, _ = output
+    now = [0.0]
+    with ProgressDisplay(console=Console(file=stream), clock=lambda: now[0]) as display:
+        with operation_scope(state=OperationState(observers=[display])):
+            reporter = get_feedback("publication")
+            counter(reporter, "Hashing source", 99)
+            now[0] = 1
+            reporter.progress("Preparing upload metadata", stage="upload_metadata", current=0, total=100, total_kind="exact", unit="bytes")
+    assert stream.getvalue().splitlines() == ["Hashing source", "Preparing upload metadata"]
