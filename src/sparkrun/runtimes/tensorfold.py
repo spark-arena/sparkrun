@@ -104,6 +104,7 @@ _TENSORFOLD_OWNED_KEYS = frozenset(
         "pipeline_parallel",
         "data_parallel",
         "expert_parallel",
+        "rank_env",
     }
 )
 
@@ -324,6 +325,44 @@ class TensorFoldRuntime(RuntimePlugin):
             return rendered
         return self._build_command(recipe, config, bind=True, skip_keys=skip_keys)
 
+    def _rank_env(
+        self,
+        config,
+        *,
+        num_nodes: int,
+        node_rank: int,
+        head_ip: str,
+        init_port: int,
+    ) -> list[str]:
+        """Render per-rank environment assignments from the optional ``rank_env`` map.
+
+        Values may contain ``{rank}``, ``{world}``, ``{head_ip}`` and
+        ``{init_port}`` placeholders.  The map is optional and intentionally
+        generic: it lets an upstream image whose rank contract is env-based
+        receive different values on each host without introducing a model
+        family into the runtime.
+        """
+        values = config.get("rank_env")
+        if values is None:
+            return []
+        if not isinstance(values, dict):
+            raise ValueError("rank_env must be a mapping")
+        replacements = {
+            "{rank}": str(node_rank),
+            "{world}": str(num_nodes),
+            "{head_ip}": str(head_ip),
+            "{init_port}": str(init_port),
+        }
+        rendered: list[str] = []
+        for name, value in values.items():
+            if not isinstance(name, str) or not name or value is None:
+                continue
+            text = str(value)
+            for token, replacement in replacements.items():
+                text = text.replace(token, replacement)
+            rendered.append("%s=%s" % (name, quote(text)))
+        return rendered
+
     def generate_node_command(
         self,
         recipe: "Recipe",
@@ -338,7 +377,7 @@ class TensorFoldRuntime(RuntimePlugin):
     ) -> str:
         """Generate one upstream TensorFold rank command."""
         config = self._config(recipe, overrides)
-        return self._build_command(
+        command = self._build_command(
             recipe,
             config,
             bind=node_rank == 0,
@@ -348,6 +387,8 @@ class TensorFoldRuntime(RuntimePlugin):
             head_ip=head_ip,
             init_port=init_port,
         )
+        env = self._rank_env(config, num_nodes=num_nodes, node_rank=node_rank, head_ip=head_ip, init_port=init_port)
+        return " ".join(env + [command])
 
     # --- validation ---------------------------------------------------------
 

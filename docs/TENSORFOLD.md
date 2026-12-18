@@ -127,6 +127,29 @@ argv for the serving and follower ranks.  Rank options are not universal family
 support: upstream decides which models accept `--tp` above one and refuses the
 rest by name.  sparkrun does not second-guess that decision.
 
+### Per-rank environment
+
+Some upstream lanes (for example the experimental DeepSeek-V4.1 CUDA family)
+read their rank from `TF_TP_RANK`/`TF_TP_WORLD` rather than from the generic
+`--rank` flag.  The optional `defaults.rank_env` mapping renders one environment
+prefix per rank; values may use `{rank}`, `{world}`, `{head_ip}` and
+`{init_port}`:
+
+```yaml
+defaults:
+  tensor_parallel: 2
+  rank_env:
+    TF_TP_RANK: "{rank}"
+    TF_TP_WORLD: "{world}"
+    TF_TP_MASTER: "{head_ip}"
+    TF_TP_PORT: "{init_port}"
+```
+
+This is a generic launch contract, not a model family: the recipe still selects
+the binary with `command_binary` and all other settings through ordinary
+`defaults`/`env`.  `rank_env` is optional and rendered for both the serving rank
+and its followers.
+
 ### Limits
 
 - Upstream qualifies the family-specific worlds; sparkrun does not add a

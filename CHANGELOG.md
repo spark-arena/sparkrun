@@ -60,6 +60,9 @@ first tagged release containing them, regardless of their original commit date.
   The runtime is upstream-only: recipes select `tensor_parallel`, and the
   engine decides which model families accept that world; there are no
   fork-specific or per-model runtime families.
+- `tensorfold` runtime: optional `defaults.rank_env` renders per-rank
+  environment prefixes (`{rank}`, `{world}`, `{head_ip}`, `{init_port}`) for
+  upstream lanes whose rank is carried by environment variables.
 - Native cluster orchestration can start worker ranks before rank 0
   (`RuntimePlugin.native_start_order()`) and reserve a contiguous rendezvous
   port range (`native_rendezvous_port_span()`), for engines whose followers

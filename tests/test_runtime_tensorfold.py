@@ -195,6 +195,25 @@ def test_tp_rank_commands_use_upstream_flags_and_rank0_only_http():
     assert "--name" not in worker
 
 
+def test_rank_env_renders_per_rank_placeholders():
+    runtime = TensorFoldRuntime()
+    recipe = _recipe(
+        defaults={
+            "tensor_parallel": 2,
+            "rank_env": {
+                "TF_TP_RANK": "{rank}",
+                "TF_TP_WORLD": "{world}",
+                "TF_TP_MASTER": "{head_ip}",
+                "TF_TP_PORT": "{init_port}",
+            },
+        }
+    )
+    head = runtime.generate_node_command(recipe, {}, head_ip="10.0.0.1", num_nodes=2, node_rank=0, init_port=25000)
+    worker = runtime.generate_node_command(recipe, {}, head_ip="10.0.0.1", num_nodes=2, node_rank=1, init_port=25000)
+    assert head.startswith("TF_TP_RANK=0 TF_TP_WORLD=2 TF_TP_MASTER=10.0.0.1 TF_TP_PORT=25000 tensorfold-native serve")
+    assert worker.startswith("TF_TP_RANK=1 TF_TP_WORLD=2 TF_TP_MASTER=10.0.0.1 TF_TP_PORT=25000 tensorfold-native serve")
+
+
 def test_cluster_preview_is_a_rank0_shape():
     runtime = TensorFoldRuntime()
     recipe = _recipe(defaults={"tensor_parallel": 2, "port": 8100})
