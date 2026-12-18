@@ -63,6 +63,10 @@ first tagged release containing them, regardless of their original commit date.
 - `tensorfold` runtime: optional `defaults.rank_env` renders per-rank
   environment prefixes (`{rank}`, `{world}`, `{head_ip}`, `{init_port}`) for
   upstream lanes whose rank is carried by environment variables.
+- `tensorfold` runtime: optional `defaults.follower_command` gives a separate
+  rank>0 command for upstream lanes that use a server/follower binary split;
+  the server keeps its bind flags and the generic `--tp/--rank` flags are
+  omitted in this split-command mode.
 - Native cluster orchestration can start worker ranks before rank 0
   (`RuntimePlugin.native_start_order()`) and reserve a contiguous rendezvous
   port range (`native_rendezvous_port_span()`), for engines whose followers

@@ -145,6 +145,34 @@ defaults:
     TF_TP_PORT: "{init_port}"
 ```
 
+### Split server/follower commands
+
+An upstream lane may use a different binary or argument list on its followers
+(for example the experimental DeepSeek-V4.1 lane: `tensorfold-dsv41 serve` on
+rank 0 and `tf-dsv41 follow ...` on the others).  Set
+`defaults.follower_command` for that shape:
+
+```yaml
+defaults:
+  tensor_parallel: 2
+  command_binary: /opt/tensorfold/bin/tensorfold-dsv41
+  follower_command: /opt/tensorfold/bin/tf-dsv41 follow {model} /assets
+  rank_env:
+    TF_TP_RANK: "{rank}"
+    TF_TP_WORLD: "{world}"
+    TF_TP_MASTER: "{head_ip}"
+    TF_TP_PORT: "{init_port}"
+```
+
+Rank 0 keeps the structured command (bind flags plus the serve flags) and the
+followers render `follower_command`.  In this mode sparkrun does not add the
+generic `--tp/--rank/--master` flags to the server: the upstream lane carries
+placement through `rank_env` and its own follower command.  The placeholders are
+`{model}`, `{assets}`, `{rank}`, `{world}`, `{head_ip}` and `{init_port}`.
+
+This is still a generic contract: the runtime does not know which model or
+engine is running.
+
 This is a generic launch contract, not a model family: the recipe still selects
 the binary with `command_binary` and all other settings through ordinary
 `defaults`/`env`.  `rank_env` is optional and rendered for both the serving rank

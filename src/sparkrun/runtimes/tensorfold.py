@@ -105,6 +105,7 @@ _TENSORFOLD_OWNED_KEYS = frozenset(
         "data_parallel",
         "expert_parallel",
         "rank_env",
+        "follower_command",
     }
 )
 
@@ -264,7 +265,8 @@ class TensorFoldRuntime(RuntimePlugin):
                 parts.extend(["--api-key", render_flag_value(api_key)])
         parts.append("--no-update-check")
 
-        if num_nodes > 1:
+        split = bool(config.get("follower_command"))
+        if num_nodes > 1 and not split:
             if not head_ip:
                 raise ValueError("a multi-node TensorFold launch needs the head address for --master")
             parts.extend(
@@ -363,6 +365,43 @@ class TensorFoldRuntime(RuntimePlugin):
             rendered.append("%s=%s" % (name, quote(text)))
         return rendered
 
+    def _follower_command(
+        self,
+        config,
+        *,
+        num_nodes: int,
+        node_rank: int,
+        head_ip: str,
+        init_port: int,
+    ) -> str | None:
+        """Render an optional follower-only command template.
+
+        Some upstream lanes use one server binary on rank 0 and a different
+        follower command on the other ranks.  ``defaults.follower_command``
+        selects that split-command shape; it supports ``{model}``, ``{assets}``,
+        ``{rank}``, ``{world}``, ``{head_ip}`` and ``{init_port}``.  If it is
+        absent, every rank uses the ordinary same-binary TP command.
+        """
+        template = config.get("follower_command")
+        if template is None:
+            return None
+        if not isinstance(template, str) or not template:
+            raise ValueError("follower_command must be a non-empty string")
+        model = config.get("_prepared_model_path") or config.get("resolved_model_path") or config.get("model") or ""
+        assets = config.get("assets_dir") or "/assets"
+        replacements = {
+            "{model}": quote(str(model)),
+            "{assets}": quote(str(assets)),
+            "{rank}": str(node_rank),
+            "{world}": str(num_nodes),
+            "{head_ip}": quote(str(head_ip)),
+            "{init_port}": str(init_port),
+        }
+        text = template
+        for token, replacement in replacements.items():
+            text = text.replace(token, replacement)
+        return text
+
     def generate_node_command(
         self,
         recipe: "Recipe",
@@ -377,16 +416,26 @@ class TensorFoldRuntime(RuntimePlugin):
     ) -> str:
         """Generate one upstream TensorFold rank command."""
         config = self._config(recipe, overrides)
-        command = self._build_command(
-            recipe,
+        follower = self._follower_command(
             config,
-            bind=node_rank == 0,
-            skip_keys=skip_keys,
             num_nodes=num_nodes,
             node_rank=node_rank,
             head_ip=head_ip,
             init_port=init_port,
         )
+        if node_rank > 0 and follower:
+            command = follower
+        else:
+            command = self._build_command(
+                recipe,
+                config,
+                bind=node_rank == 0,
+                skip_keys=skip_keys,
+                num_nodes=num_nodes,
+                node_rank=node_rank,
+                head_ip=head_ip,
+                init_port=init_port,
+            )
         env = self._rank_env(config, num_nodes=num_nodes, node_rank=node_rank, head_ip=head_ip, init_port=init_port)
         return " ".join(env + [command])
 
