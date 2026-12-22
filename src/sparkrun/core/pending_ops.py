@@ -85,6 +85,33 @@ def is_pid_alive(pid: int) -> bool:
         return False
 
 
+def lock_is_local(info: dict) -> bool:
+    """Return True when *info* was written on this host.
+
+    Legacy locks that predate host recording (no host field) count as local,
+    matching the historical PID-liveness rule.
+    """
+    return info.get("host") in (None, "", lock_hostname())
+
+
+def lock_owner_is_gone(info: dict) -> bool:
+    """Return True when a local lock's owning process has exited.
+
+    A PID recorded on another host says nothing about local processes, so
+    foreign-host locks are never judged gone by PID liveness alone.
+    """
+    return lock_is_local(info) and not is_pid_alive(info.get("pid", -1))
+
+
+def lock_age_exceeded(info: dict, max_age_seconds: float, *, now: float | None = None) -> bool:
+    """Return True when *info*'s ``started_at`` is older than *max_age_seconds*."""
+    started_at = info.get("started_at")
+    if isinstance(started_at, bool) or not isinstance(started_at, (int, float)):
+        return False
+    current = time.time() if now is None else now
+    return (current - started_at) > max_age_seconds
+
+
 def _is_stale(info: dict) -> bool:
     """Return True if *info* describes a lock that is no longer live.
 
@@ -98,19 +125,9 @@ def _is_stale(info: dict) -> bool:
       a PID from another host (NFS-shared cache) tells us nothing, so such
       locks rely solely on the max-age signal.
     """
-    started_at = info.get("started_at")
-    if isinstance(started_at, (int, float)) and (time.time() - started_at) > LOCK_MAX_AGE_SECONDS:
+    if lock_age_exceeded(info, LOCK_MAX_AGE_SECONDS):
         return True
-
-    lock_host = info.get("host")
-    # Only trust PID liveness for same-host locks (or legacy locks that
-    # predate host recording, where host is absent → assume local).
-    if lock_host in (None, "", lock_hostname()):
-        pid = info.get("pid", -1)
-        if not is_pid_alive(pid):
-            return True
-
-    return False
+    return lock_owner_is_gone(info)
 
 
 def create_pending_op(

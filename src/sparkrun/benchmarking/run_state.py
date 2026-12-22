@@ -6,7 +6,6 @@ so that interrupted runs can be resumed with ``sparkrun benchmark resume <id>``.
 
 from __future__ import annotations
 
-import errno
 import hashlib
 import json
 import logging
@@ -14,7 +13,7 @@ import os
 import threading
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,6 +22,15 @@ from typing import Any
 import yaml
 
 from sparkrun.core.config import resolve_sparkrun_cache_dir
+from sparkrun.core.pending_ops import (
+    is_pid_alive,
+    lock_age_exceeded,
+    lock_hostname,
+    lock_is_local,
+    lock_owner_is_gone,
+)
+from sparkrun.core.process_identity import process_identity
+from sparkrun.utils.fs import file_lock
 
 logger = logging.getLogger(__name__)
 
@@ -102,35 +110,43 @@ LOCK_HEARTBEAT_STALE_SECONDS = 15 * 60
 _RECLAIM_SERIAL_LOCK = threading.Lock()
 
 
-def _read_boot_id() -> str | None:
-    """Return this machine's boot ID, or ``None`` when procfs is unavailable."""
+def _core_process_identity(pid: int | None = None) -> dict[str, Any] | None:
+    """Return the shared process identity, or ``None`` when unreadable."""
     try:
-        return Path("/proc/sys/kernel/random/boot_id").read_text(encoding="utf-8").strip() or None
-    except OSError:
+        return process_identity(pid)
+    except PermissionError:
+        # Failed inspection is not proof of death; callers fall back to PID liveness.
         return None
 
 
-def _read_process_starttime(pid: int) -> int | None:
-    """Return ``/proc/<pid>/stat`` field 22 (process start time), or ``None``."""
-    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+def _identity_boot_id(identity: dict[str, Any] | None) -> str | None:
+    boot = identity.get("boot") if identity else None
+    return boot if isinstance(boot, str) and boot else None
+
+
+def _identity_starttime(identity: dict[str, Any] | None) -> int | None:
+    if not identity:
         return None
-    try:
-        raw = Path("/proc/%d/stat" % pid).read_text(encoding="utf-8")
-    except OSError:
+    created = identity.get("created")
+    if isinstance(created, bool):
         return None
-    try:
-        # Field 2 (comm) is parenthesized and may contain spaces or ``)``;
-        # split after the last ``)``.  The remainder begins with field 3, so
-        # field 22 is index 19.
-        fields = raw.rsplit(")", 1)[1].split()
-        return int(fields[19])
-    except (IndexError, ValueError):
-        return None
+    if isinstance(created, (int, float)):
+        return int(created)
+    if isinstance(created, str):
+        try:
+            return int(created)
+        except ValueError:
+            return None
+    return None
 
 
 def _read_process_cmdline_sha256(pid: int) -> str | None:
-    """Return the SHA-256 digest of ``/proc/<pid>/cmdline`` bytes, or ``None``."""
-    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+    """Return the SHA-256 digest of ``/proc/<pid>/cmdline`` bytes, or ``None``.
+
+    The shared process identity covers boot ID and start time; the lock v2
+    contract records this supplementary command-line digest alongside it.
+    """
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
         return None
     try:
         raw = Path("/proc/%d/cmdline" % pid).read_bytes()
@@ -141,9 +157,10 @@ def _read_process_cmdline_sha256(pid: int) -> str | None:
 
 def _process_identity(pid: int) -> dict[str, Any]:
     """Process-boot identity fields recorded in a v2 lock payload."""
+    identity = _core_process_identity(pid)
     return {
-        "boot_id": _read_boot_id(),
-        "pid_starttime": _read_process_starttime(pid),
+        "boot_id": _identity_boot_id(identity),
+        "pid_starttime": _identity_starttime(identity),
         "cmdline_sha256": _read_process_cmdline_sha256(pid),
     }
 
@@ -297,44 +314,6 @@ def _unlink_if_still_stale(lock_path: Path, expected: dict[str, Any]) -> bool:
     return True
 
 
-def _try_lock_fd(fd: int) -> bool:
-    """Take a non-blocking exclusive lock on *fd*; return ``False`` on contention."""
-    if os.name == "nt":
-        import msvcrt
-
-        try:
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-        except OSError as exc:
-            if exc.errno in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
-                return False
-            raise
-        return True
-    import fcntl
-
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError as exc:
-        if exc.errno in {errno.EACCES, errno.EAGAIN}:
-            return False
-        raise
-    return True
-
-
-def _unlock_fd(fd: int) -> None:
-    try:
-        if os.name == "nt":
-            import msvcrt
-
-            os.lseek(fd, 0, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(fd, fcntl.LOCK_UN)
-    except OSError:
-        pass
-
-
 def _same_file(fd: int, path: Path) -> bool:
     """Return ``True`` when *fd* still refers to the file currently at *path*."""
     try:
@@ -367,11 +346,15 @@ class _ReclaimGuard:
     token: str
     pid: int
     host: str
+    stack: ExitStack
 
     def release(self) -> None:
         try:
-            # POSIX can unlink the guard while still holding its lock; other
-            # platforms leave the file for the next holder to overwrite.
+            # ``file_lock`` retains its lock file, but this guard is short-lived
+            # state-directory debris: unlink it while the lock is still held so
+            # no successor can start between our unlink and unlock.  POSIX
+            # allows unlinking a locked file; Windows cannot and leaves the
+            # file for the next holder to overwrite.
             if os.name != "nt" and _same_file(self.fd, self.path):
                 exists, current, _mtime = _read_lock_info(self.path)
                 if exists and _lock_is_owned(current, token=self.token, pid=self.pid, host=self.host):
@@ -380,11 +363,7 @@ class _ReclaimGuard:
                     except OSError:
                         logger.debug("Could not remove benchmark reclaim guard at %s", self.path, exc_info=True)
         finally:
-            _unlock_fd(self.fd)
-            try:
-                os.close(self.fd)
-            except OSError:
-                pass
+            self.stack.close()
 
 
 def _acquire_reclaim_guard(
@@ -397,52 +376,39 @@ def _acquire_reclaim_guard(
 ) -> _ReclaimGuard | None:
     """Acquire the reclaim guard, or return ``None`` if another live holder has it.
 
-    The guard file is created exclusively and protected by an OS advisory
-    lock.  A guard left behind by a crashed reclaimer has no live lock, so the
-    next reclaimer acquires the lock, overwrites the payload in place, and
-    proceeds without racing an unlink against a successor.
+    The OS advisory lock comes from :func:`sparkrun.utils.fs.file_lock` with
+    ``blocking=False``.  Unlike ``file_lock``'s retain-the-lock-file contract,
+    this guard is unlinked while its lock is held (see
+    :meth:`_ReclaimGuard.release`), so :func:`_same_file` re-checks after
+    locking that ``fd`` still names ``guard_path``: a previous holder may have
+    unlinked the inode we opened before we acquired its lock.  A guard left
+    behind by a crashed reclaimer has no live lock, so the next reclaimer
+    acquires the lock and overwrites the payload in place.
     """
     token = uuid.uuid4().hex
     data = json.dumps(_lock_payload(benchmark_id, pid=pid, host=host, token=token, identity=identity)).encode("utf-8")
-    open_flags = getattr(os, "O_BINARY", 0)
     for _attempt in range(8):
-        created = False
+        stack = ExitStack()
         try:
-            fd = os.open(guard_path, os.O_CREAT | os.O_EXCL | os.O_RDWR | open_flags, 0o600)
-            created = True
-        except FileExistsError:
-            try:
-                fd = os.open(guard_path, os.O_RDWR | open_flags)
-            except FileNotFoundError:
-                continue
-            except OSError:
-                logger.debug("Could not open benchmark reclaim guard at %s", guard_path, exc_info=True)
-                return None
+            fd = stack.enter_context(file_lock(guard_path, blocking=False))
+        except BlockingIOError:
+            stack.close()
+            return None
         except OSError:
-            logger.debug("Could not create benchmark reclaim guard at %s", guard_path, exc_info=True)
+            stack.close()
+            logger.debug("Could not open benchmark reclaim guard at %s", guard_path, exc_info=True)
             return None
         keep = False
         try:
-            if not _try_lock_fd(fd):
-                return None
             if not _same_file(fd, guard_path):
                 continue
             if not _write_guard_fd(fd, data):
-                if created:
-                    try:
-                        guard_path.unlink(missing_ok=True)
-                    except OSError:
-                        pass
                 return None
             keep = True
-            return _ReclaimGuard(guard_path, fd, token, pid, host)
+            return _ReclaimGuard(guard_path, fd, token, pid, host, stack)
         finally:
             if not keep:
-                _unlock_fd(fd)
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
+                stack.close()
     return None
 
 
@@ -616,22 +582,24 @@ def _state_dir_for(benchmark_id: str, cache_dir: str | None = None) -> Path:
 
 
 def _local_v2_lock_is_stale(info: dict[str, Any], is_pid_alive) -> bool:
-    """Check a same-host v2 lock against live PID and process identity."""
+    """Check a same-host v2 lock against the shared process identity."""
     pid = info.get("pid")
     if isinstance(pid, bool) or not isinstance(pid, int) or not is_pid_alive(pid):
         return True
 
-    recorded_boot_id = info.get("boot_id")
-    if isinstance(recorded_boot_id, str) and recorded_boot_id:
-        current_boot_id = _read_boot_id()
-        if current_boot_id is not None and current_boot_id != recorded_boot_id:
-            return True
+    current = _core_process_identity(pid)
+    if current is not None:
+        recorded_boot_id = info.get("boot_id")
+        current_boot_id = current.get("boot")
+        if isinstance(recorded_boot_id, str) and recorded_boot_id:
+            if isinstance(current_boot_id, str) and current_boot_id and current_boot_id != recorded_boot_id:
+                return True
 
-    recorded_starttime = info.get("pid_starttime")
-    if isinstance(recorded_starttime, int) and not isinstance(recorded_starttime, bool):
-        current_starttime = _read_process_starttime(pid)
-        if current_starttime is not None and current_starttime != recorded_starttime:
-            return True
+        recorded_starttime = info.get("pid_starttime")
+        if isinstance(recorded_starttime, int) and not isinstance(recorded_starttime, bool):
+            current_starttime = _identity_starttime(current)
+            if current_starttime is not None and current_starttime != recorded_starttime:
+                return True
 
     recorded_cmdline = info.get("cmdline_sha256")
     if isinstance(recorded_cmdline, str) and recorded_cmdline:
@@ -676,29 +644,22 @@ def _lock_is_stale(
 
     Corrupt or unreadable payloads are reclaimable.
     """
-    from sparkrun.core.pending_ops import is_pid_alive, lock_hostname
-
     if not isinstance(info, dict) or not info:
         return True
 
     now_value = time.time() if now is None else now
 
-    started_at = _numeric_timestamp(info.get("started_at"))
-    if started_at is not None and (now_value - started_at) > LOCK_MAX_AGE_SECONDS:
+    if lock_age_exceeded(info, LOCK_MAX_AGE_SECONDS, now=now_value):
         return True
 
-    lock_host = info.get("host")
-    local = lock_host in (None, "", lock_hostname())
+    local = lock_is_local(info)
 
     if info.get("lock_version") == LOCK_VERSION:
         if local:
             return _local_v2_lock_is_stale(info, is_pid_alive)
         return _foreign_v2_lock_is_stale(info, lock_mtime=_numeric_timestamp(lock_mtime), now=now_value)
 
-    if local:
-        return not is_pid_alive(info.get("pid", -1))
-
-    return False
+    return lock_owner_is_gone(info)
 
 
 def clear_state_dir(benchmark_id: str, cache_dir: str | None = None) -> None:
@@ -747,8 +708,6 @@ def hold_state_dir(benchmark_id: str, cache_dir: str | None = None):
     Raises:
         StateDirLocked: another live run holds the directory.
     """
-    from sparkrun.core.pending_ops import lock_hostname
-
     sdir = _state_dir_for(benchmark_id, cache_dir)
     sdir.mkdir(parents=True, exist_ok=True)
     lock_path = sdir / LOCK_FILE_NAME

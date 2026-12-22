@@ -26,6 +26,7 @@ from sparkrun.benchmarking.run_state import (
     hold_state_dir,
 )
 from sparkrun.core.pending_ops import lock_hostname
+from sparkrun.core.process_identity import process_identity
 from test_benchmark_api_contract import scheduled_env as scheduled_env
 from test_benchmark_startup_collection import bench_env as bench_env
 
@@ -56,6 +57,7 @@ def _v2_payload(
     pid = os.getpid() if pid is None else pid
     host = lock_hostname() if host is None else host
     started_at = time.time() if started_at is None else started_at
+    identity = run_state._process_identity(pid)
     return {
         "lock_version": 2,
         "benchmark_id": benchmark_id,
@@ -64,9 +66,9 @@ def _v2_payload(
         "started_at": started_at,
         "heartbeat_at": started_at if heartbeat_at is None else heartbeat_at,
         "token": token or uuid.uuid4().hex,
-        "boot_id": run_state._read_boot_id() if boot_id is None else boot_id,
-        "pid_starttime": run_state._read_process_starttime(pid) if pid_starttime is None else pid_starttime,
-        "cmdline_sha256": run_state._read_process_cmdline_sha256(pid) if cmdline_sha256 is None else cmdline_sha256,
+        "boot_id": identity["boot_id"] if boot_id is None else boot_id,
+        "pid_starttime": identity["pid_starttime"] if pid_starttime is None else pid_starttime,
+        "cmdline_sha256": identity["cmdline_sha256"] if cmdline_sha256 is None else cmdline_sha256,
     }
 
 
@@ -92,8 +94,10 @@ def test_v2_lock_records_legacy_and_identity_fields(tmp_path: Path):
         assert info["host"] == lock_hostname()
         assert info["started_at"] == info["heartbeat_at"]
         assert uuid.UUID(info["token"])
-        assert info["boot_id"] == run_state._read_boot_id()
-        assert info["pid_starttime"] == run_state._read_process_starttime(os.getpid())
+        shared = process_identity(os.getpid())
+        assert shared is not None
+        assert info["boot_id"] == shared.get("boot")
+        assert info["pid_starttime"] == int(shared["created"])
         assert info["cmdline_sha256"] == run_state._read_process_cmdline_sha256(os.getpid())
     assert not (sdir / "run.lock").exists()
 
@@ -134,8 +138,7 @@ def test_v2_local_identity_mismatches_are_stale():
 
 def test_v2_local_missing_procfs_falls_back_to_pid_liveness(monkeypatch):
     now = time.time()
-    monkeypatch.setattr(run_state, "_read_boot_id", lambda: None)
-    monkeypatch.setattr(run_state, "_read_process_starttime", lambda _pid: None)
+    monkeypatch.setattr(run_state, "process_identity", lambda _pid=None: None)
     monkeypatch.setattr(run_state, "_read_process_cmdline_sha256", lambda _pid: None)
 
     live = _v2_payload(boot_id="recorded-boot", pid_starttime=123, cmdline_sha256="recorded-cmdline")

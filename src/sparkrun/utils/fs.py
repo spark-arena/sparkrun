@@ -83,6 +83,8 @@ def file_lock(path, *, blocking=True):
 
     Callers handle reentrancy. The separate inode remains stable when the data
     file is replaced or deleted. Opening refuses symlinks where supported.
+    Yields the open locked descriptor so callers can check it still names the
+    locked path when they unlink the file themselves.
     """
     flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     fd = os.open(path, flags, 0o600)
@@ -109,7 +111,7 @@ def file_lock(path, *, blocking=True):
 
             fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
         try:
-            yield
+            yield fd
         finally:
             if os.name == "nt":
                 os.lseek(fd, 0, os.SEEK_SET)
