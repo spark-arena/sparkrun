@@ -6,11 +6,14 @@ so that interrupted runs can be resumed with ``sparkrun benchmark resume <id>``.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import logging
 import os
+import threading
 import time
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
@@ -80,6 +83,427 @@ LOCK_FILE_NAME = "run.lock"
 # a directory whose owner died in a way that skipped cleanup (SIGKILL, power
 # loss) *and* whose PID we cannot evaluate because it belonged to another host.
 LOCK_MAX_AGE_SECONDS = 72 * 60 * 60  # 72 hours
+
+# Lock payload version.  Version 1 payloads (no ``lock_version``) are the
+# legacy pid/host/started_at shape and keep their original staleness rules.
+LOCK_VERSION = 2
+LOCK_RECLAIM_FILE_NAME = LOCK_FILE_NAME + ".reclaim"
+
+# A holder refreshes the lock file's mtime on this cadence.  A foreign-host
+# v2 lock whose heartbeat is older than the stale ceiling is reclaimed without
+# being able to probe the remote PID.  The interval leaves several missed
+# beats of tolerance before reclaim.
+LOCK_HEARTBEAT_INTERVAL_SECONDS = 30
+LOCK_HEARTBEAT_STALE_SECONDS = 15 * 60
+
+# In-process serialization for reclaim: flock on the guard also excludes other
+# processes, but Windows byte-range locks are per-process and threads would
+# otherwise both observe the same stale lock.
+_RECLAIM_SERIAL_LOCK = threading.Lock()
+
+
+def _read_boot_id() -> str | None:
+    """Return this machine's boot ID, or ``None`` when procfs is unavailable."""
+    try:
+        return Path("/proc/sys/kernel/random/boot_id").read_text(encoding="utf-8").strip() or None
+    except OSError:
+        return None
+
+
+def _read_process_starttime(pid: int) -> int | None:
+    """Return ``/proc/<pid>/stat`` field 22 (process start time), or ``None``."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return None
+    try:
+        raw = Path("/proc/%d/stat" % pid).read_text(encoding="utf-8")
+    except OSError:
+        return None
+    try:
+        # Field 2 (comm) is parenthesized and may contain spaces or ``)``;
+        # split after the last ``)``.  The remainder begins with field 3, so
+        # field 22 is index 19.
+        fields = raw.rsplit(")", 1)[1].split()
+        return int(fields[19])
+    except (IndexError, ValueError):
+        return None
+
+
+def _read_process_cmdline_sha256(pid: int) -> str | None:
+    """Return the SHA-256 digest of ``/proc/<pid>/cmdline`` bytes, or ``None``."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return None
+    try:
+        raw = Path("/proc/%d/cmdline" % pid).read_bytes()
+    except OSError:
+        return None
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _process_identity(pid: int) -> dict[str, Any]:
+    """Process-boot identity fields recorded in a v2 lock payload."""
+    return {
+        "boot_id": _read_boot_id(),
+        "pid_starttime": _read_process_starttime(pid),
+        "cmdline_sha256": _read_process_cmdline_sha256(pid),
+    }
+
+
+def _numeric_timestamp(value: Any) -> float | None:
+    """Return *value* as a timestamp when it is a real number, else ``None``."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def _lock_payload(
+    benchmark_id: str,
+    *,
+    pid: int,
+    host: str,
+    token: str,
+    identity: dict[str, Any],
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Build a v2 lock payload, preserving the legacy fields older readers use."""
+    timestamp = time.time() if now is None else now
+    return {
+        "lock_version": LOCK_VERSION,
+        "benchmark_id": benchmark_id,
+        "pid": pid,
+        "host": host,
+        "started_at": timestamp,
+        "heartbeat_at": timestamp,
+        "token": token,
+        "boot_id": identity.get("boot_id"),
+        "pid_starttime": identity.get("pid_starttime"),
+        "cmdline_sha256": identity.get("cmdline_sha256"),
+    }
+
+
+def _read_lock_info(lock_path: Path) -> tuple[bool, dict[str, Any], float | None]:
+    """Return ``(exists, info, mtime)`` for a lock file.
+
+    Unreadable or malformed content comes back as an empty mapping so the
+    staleness check reclaims it as a corrupt lock.
+    """
+    try:
+        stat = lock_path.stat()
+    except FileNotFoundError:
+        return False, {}, None
+    except OSError:
+        return True, {}, None
+    try:
+        info = json.loads(lock_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        info = {}
+    if not isinstance(info, dict):
+        info = {}
+    return True, info, stat.st_mtime
+
+
+def _create_lock_file_exclusive(lock_path: Path, data: bytes) -> str:
+    """Fallback exclusive create for filesystems that cannot hard-link."""
+    try:
+        fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        return "exists"
+    except OSError:
+        logger.debug("Could not create benchmark state lock at %s", lock_path, exc_info=True)
+        return "unavailable"
+    written = False
+    try:
+        offset = 0
+        while offset < len(data):
+            offset += os.write(fd, data[offset:])
+        written = True
+    except OSError:
+        logger.debug("Could not write benchmark state lock at %s", lock_path, exc_info=True)
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    if not written:
+        try:
+            lock_path.unlink(missing_ok=True)
+        except OSError:
+            logger.debug("Could not remove failed benchmark state lock at %s", lock_path, exc_info=True)
+        return "unavailable"
+    return "created"
+
+
+def _create_lock_file(lock_path: Path, payload: str) -> str:
+    """Atomically publish *lock_path* with a complete *payload*.
+
+    Readers never observe an empty or partial lock because the payload is
+    written to a private temporary file and linked into place atomically.
+    Returns ``"created"``, ``"exists"``, or ``"unavailable"``; the latter
+    keeps the historical behavior that an unwritable cache does not block a
+    benchmark, because the lock is a concurrency guard rather than a
+    correctness gate for a single run.
+    """
+    from sparkrun.utils.fs import atomic_private_write
+
+    try:
+        published = atomic_private_write(lock_path, payload, overwrite=False)
+    except OSError:
+        logger.debug("Could not atomically publish benchmark lock at %s; falling back", lock_path, exc_info=True)
+        return _create_lock_file_exclusive(lock_path, payload.encode("utf-8"))
+    return "created" if published else "exists"
+
+
+def _lock_is_owned(info: dict[str, Any], *, token: str | None, pid: int, host: str) -> bool:
+    """Return ``True`` when *info* carries this holder's full identity."""
+    return bool(token) and info.get("token") == token and info.get("pid") == pid and info.get("host") == host
+
+
+def _release_lock_file(lock_path: Path, *, token: str, pid: int, host: str) -> None:
+    """Unlink *lock_path* only while it still carries our token/pid/host."""
+    exists, current, _mtime = _read_lock_info(lock_path)
+    if not exists or not _lock_is_owned(current, token=token, pid=pid, host=host):
+        return
+    try:
+        lock_path.unlink(missing_ok=True)
+    except OSError:
+        logger.debug("Could not remove benchmark state lock at %s", lock_path, exc_info=True)
+
+
+def _heartbeat_lock(lock_path: Path, *, token: str, pid: int, host: str) -> bool:
+    """Refresh a lock's mtime while it is ours; return ``False`` once it is not."""
+    exists, current, _mtime = _read_lock_info(lock_path)
+    if not exists or not _lock_is_owned(current, token=token, pid=pid, host=host):
+        return False
+    try:
+        os.utime(lock_path, None)
+    except OSError:
+        logger.debug("Could not refresh benchmark state lock heartbeat at %s", lock_path, exc_info=True)
+    return True
+
+
+def _unlink_if_still_stale(lock_path: Path, expected: dict[str, Any]) -> bool:
+    """Remove a stale lock only if it is still the same stale incarnation."""
+    exists, current, mtime = _read_lock_info(lock_path)
+    if not exists:
+        return False
+    if current != expected or not _lock_is_stale(current, lock_mtime=mtime):
+        return False
+    try:
+        lock_path.unlink()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        logger.debug("Could not remove stale benchmark state lock at %s", lock_path, exc_info=True)
+        return False
+    return True
+
+
+def _try_lock_fd(fd: int) -> bool:
+    """Take a non-blocking exclusive lock on *fd*; return ``False`` on contention."""
+    if os.name == "nt":
+        import msvcrt
+
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            if exc.errno in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+                return False
+            raise
+        return True
+    import fcntl
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        if exc.errno in {errno.EACCES, errno.EAGAIN}:
+            return False
+        raise
+    return True
+
+
+def _unlock_fd(fd: int) -> None:
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+
+
+def _same_file(fd: int, path: Path) -> bool:
+    """Return ``True`` when *fd* still refers to the file currently at *path*."""
+    try:
+        fd_stat = os.fstat(fd)
+        path_stat = path.stat()
+    except OSError:
+        return False
+    return (fd_stat.st_dev, fd_stat.st_ino) == (path_stat.st_dev, path_stat.st_ino)
+
+
+def _write_guard_fd(fd: int, data: bytes) -> bool:
+    try:
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.ftruncate(fd, 0)
+        offset = 0
+        while offset < len(data):
+            offset += os.write(fd, data[offset:])
+        return True
+    except OSError:
+        logger.debug("Could not write benchmark reclaim guard", exc_info=True)
+        return False
+
+
+@dataclass
+class _ReclaimGuard:
+    """Short-lived, OS-locked guard serializing stale-lock reclamation."""
+
+    path: Path
+    fd: int
+    token: str
+    pid: int
+    host: str
+
+    def release(self) -> None:
+        try:
+            # POSIX can unlink the guard while still holding its lock; other
+            # platforms leave the file for the next holder to overwrite.
+            if os.name != "nt" and _same_file(self.fd, self.path):
+                exists, current, _mtime = _read_lock_info(self.path)
+                if exists and _lock_is_owned(current, token=self.token, pid=self.pid, host=self.host):
+                    try:
+                        self.path.unlink(missing_ok=True)
+                    except OSError:
+                        logger.debug("Could not remove benchmark reclaim guard at %s", self.path, exc_info=True)
+        finally:
+            _unlock_fd(self.fd)
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+
+
+def _acquire_reclaim_guard(
+    guard_path: Path,
+    *,
+    benchmark_id: str,
+    pid: int,
+    host: str,
+    identity: dict[str, Any],
+) -> _ReclaimGuard | None:
+    """Acquire the reclaim guard, or return ``None`` if another live holder has it.
+
+    The guard file is created exclusively and protected by an OS advisory
+    lock.  A guard left behind by a crashed reclaimer has no live lock, so the
+    next reclaimer acquires the lock, overwrites the payload in place, and
+    proceeds without racing an unlink against a successor.
+    """
+    token = uuid.uuid4().hex
+    data = json.dumps(_lock_payload(benchmark_id, pid=pid, host=host, token=token, identity=identity)).encode("utf-8")
+    open_flags = getattr(os, "O_BINARY", 0)
+    for _attempt in range(8):
+        created = False
+        try:
+            fd = os.open(guard_path, os.O_CREAT | os.O_EXCL | os.O_RDWR | open_flags, 0o600)
+            created = True
+        except FileExistsError:
+            try:
+                fd = os.open(guard_path, os.O_RDWR | open_flags)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                logger.debug("Could not open benchmark reclaim guard at %s", guard_path, exc_info=True)
+                return None
+        except OSError:
+            logger.debug("Could not create benchmark reclaim guard at %s", guard_path, exc_info=True)
+            return None
+        keep = False
+        try:
+            if not _try_lock_fd(fd):
+                return None
+            if not _same_file(fd, guard_path):
+                continue
+            if not _write_guard_fd(fd, data):
+                if created:
+                    try:
+                        guard_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                return None
+            keep = True
+            return _ReclaimGuard(guard_path, fd, token, pid, host)
+        finally:
+            if not keep:
+                _unlock_fd(fd)
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+    return None
+
+
+def _reclaim_stale_lock(
+    benchmark_id: str,
+    *,
+    lock_path: Path,
+    guard_path: Path,
+    payload: str,
+    pid: int,
+    host: str,
+    identity: dict[str, Any],
+) -> str:
+    """Serialize stale-lock reclamation and return the main lock creation status.
+
+    The short-lived guard excludes concurrent reclaimers; the lock is re-read
+    and re-checked for staleness while holding it, so a fresh lock created
+    after the caller's first check is never unlinked.
+    """
+    with _RECLAIM_SERIAL_LOCK:
+        attempts = 20
+        guard: _ReclaimGuard | None = None
+        for attempt in range(attempts):
+            guard = _acquire_reclaim_guard(
+                guard_path,
+                benchmark_id=benchmark_id,
+                pid=pid,
+                host=host,
+                identity=identity,
+            )
+            if guard is not None:
+                break
+            # Another reclaimer holds the guard.  If it has already published
+            # a fresh holder, name that holder; otherwise wait briefly for it.
+            exists, held, held_mtime = _read_lock_info(lock_path)
+            if exists and not _lock_is_stale(held, lock_mtime=held_mtime):
+                raise StateDirLocked(benchmark_id, held)
+            if attempt < attempts - 1:
+                time.sleep(0.02)
+                continue
+            if exists:
+                raise StateDirLocked(benchmark_id, held)
+            _gexists, guard_info, _gmtime = _read_lock_info(guard_path)
+            raise StateDirLocked(benchmark_id, guard_info)
+        if guard is None:  # pragma: no cover - loop raises on exhaustion
+            raise StateDirLocked(benchmark_id, {})
+        try:
+            exists, held, held_mtime = _read_lock_info(lock_path)
+            if exists:
+                if not _lock_is_stale(held, lock_mtime=held_mtime):
+                    raise StateDirLocked(benchmark_id, held)
+                if not _unlink_if_still_stale(lock_path, held):
+                    exists, held, _mtime = _read_lock_info(lock_path)
+                    raise StateDirLocked(benchmark_id, held if exists else {})
+            status = _create_lock_file(lock_path, payload)
+            if status == "exists":
+                exists, held, _mtime = _read_lock_info(lock_path)
+                raise StateDirLocked(benchmark_id, held if exists else {})
+            return status
+        finally:
+            guard.release()
 
 
 def _now_iso() -> str:
@@ -191,22 +615,87 @@ def _state_dir_for(benchmark_id: str, cache_dir: str | None = None) -> Path:
     return resolve_sparkrun_cache_dir(cache_dir) / "benchmarks" / benchmark_id
 
 
-def _lock_is_stale(info: dict[str, Any]) -> bool:
+def _local_v2_lock_is_stale(info: dict[str, Any], is_pid_alive) -> bool:
+    """Check a same-host v2 lock against live PID and process identity."""
+    pid = info.get("pid")
+    if isinstance(pid, bool) or not isinstance(pid, int) or not is_pid_alive(pid):
+        return True
+
+    recorded_boot_id = info.get("boot_id")
+    if isinstance(recorded_boot_id, str) and recorded_boot_id:
+        current_boot_id = _read_boot_id()
+        if current_boot_id is not None and current_boot_id != recorded_boot_id:
+            return True
+
+    recorded_starttime = info.get("pid_starttime")
+    if isinstance(recorded_starttime, int) and not isinstance(recorded_starttime, bool):
+        current_starttime = _read_process_starttime(pid)
+        if current_starttime is not None and current_starttime != recorded_starttime:
+            return True
+
+    recorded_cmdline = info.get("cmdline_sha256")
+    if isinstance(recorded_cmdline, str) and recorded_cmdline:
+        current_cmdline = _read_process_cmdline_sha256(pid)
+        if current_cmdline is not None and current_cmdline != recorded_cmdline:
+            return True
+
+    # All recorded identities matched, or procfs could not supply an identity
+    # to compare: fail closed on the PID liveness probe.
+    return False
+
+
+def _foreign_v2_lock_is_stale(info: dict[str, Any], *, lock_mtime: float | None, now: float) -> bool:
+    """Check a foreign-host v2 lock by its heartbeat (mtime or payload time)."""
+    last_heartbeat = _numeric_timestamp(lock_mtime)
+    if last_heartbeat is None:
+        last_heartbeat = _numeric_timestamp(info.get("heartbeat_at"))
+    if last_heartbeat is None:
+        return True
+    return (now - last_heartbeat) > LOCK_HEARTBEAT_STALE_SECONDS
+
+
+def _lock_is_stale(
+    info: dict[str, Any],
+    *,
+    lock_mtime: float | None = None,
+    now: float | None = None,
+) -> bool:
     """Return ``True`` when *info* describes a lock whose owner is gone.
 
-    Mirrors :func:`sparkrun.core.pending_ops._is_stale`: PID liveness is only
-    trusted for a lock written on *this* host, and the age ceiling is the sole
-    signal for anything else (a PID from another host means nothing locally,
-    and a recycled PID would otherwise read as alive forever).
+    The 72-hour ``started_at`` ceiling applies to every lock.  Legacy payloads
+    (no ``lock_version``) keep their original rules: same-host locks trust PID
+    liveness, and foreign-host locks wait for the ceiling.  Version 2 locks
+    add identity evidence:
+
+    - Same-host v2: boot ID, PID start time, and command-line digest must all
+      match (when recorded); a mismatch means the PID was recycled or the
+      machine rebooted.  Missing procfs data falls back to PID liveness, which
+      fails closed (a live PID keeps the lock).
+    - Foreign-host v2: the holder refreshes the lock file mtime every 30 s;
+      a heartbeat older than :data:`LOCK_HEARTBEAT_STALE_SECONDS` is stale.
+
+    Corrupt or unreadable payloads are reclaimable.
     """
     from sparkrun.core.pending_ops import is_pid_alive, lock_hostname
 
-    started_at = info.get("started_at")
-    if isinstance(started_at, (int, float)) and (time.time() - started_at) > LOCK_MAX_AGE_SECONDS:
+    if not isinstance(info, dict) or not info:
+        return True
+
+    now_value = time.time() if now is None else now
+
+    started_at = _numeric_timestamp(info.get("started_at"))
+    if started_at is not None and (now_value - started_at) > LOCK_MAX_AGE_SECONDS:
         return True
 
     lock_host = info.get("host")
-    if lock_host in (None, "", lock_hostname()):
+    local = lock_host in (None, "", lock_hostname())
+
+    if info.get("lock_version") == LOCK_VERSION:
+        if local:
+            return _local_v2_lock_is_stale(info, is_pid_alive)
+        return _foreign_v2_lock_is_stale(info, lock_mtime=_numeric_timestamp(lock_mtime), now=now_value)
+
+    if local:
         return not is_pid_alive(info.get("pid", -1))
 
     return False
@@ -252,6 +741,8 @@ def hold_state_dir(benchmark_id: str, cache_dir: str | None = None):
 
     Acquisition is an ``O_CREAT | O_EXCL`` create, which is atomic on POSIX
     and Windows alike; a lock left behind by a dead owner is reclaimed.
+    Version 2 payloads record boot/process identity and a heartbeat; release
+    and heartbeat are token-checked so a successor's lock is never disturbed.
 
     Raises:
         StateDirLocked: another live run holds the directory.
@@ -261,70 +752,64 @@ def hold_state_dir(benchmark_id: str, cache_dir: str | None = None):
     sdir = _state_dir_for(benchmark_id, cache_dir)
     sdir.mkdir(parents=True, exist_ok=True)
     lock_path = sdir / LOCK_FILE_NAME
+    guard_path = sdir / LOCK_RECLAIM_FILE_NAME
 
-    payload = json.dumps(
-        {
-            "benchmark_id": benchmark_id,
-            "pid": os.getpid(),
-            "host": lock_hostname(),
-            "started_at": time.time(),
-        }
-    )
+    pid = os.getpid()
+    host = lock_hostname()
+    token = uuid.uuid4().hex
+    identity = _process_identity(pid)
+    payload = json.dumps(_lock_payload(benchmark_id, pid=pid, host=host, token=token, identity=identity))
 
-    def _acquire() -> bool:
-        try:
-            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except FileExistsError:
-            return False
-        except OSError:
-            # An unwritable cache must not block a benchmark: the lock is a
-            # concurrency guard, not a correctness gate for a single run.
-            logger.debug("Could not create benchmark state lock at %s", lock_path, exc_info=True)
-            return True
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(payload)
-        except OSError:
-            logger.debug("Could not write benchmark state lock at %s", lock_path, exc_info=True)
-        return True
-
-    acquired = _acquire()
-    if not acquired:
-        try:
-            held = json.loads(lock_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            # Unreadable or truncated — a half-written lock from a run that
-            # died mid-create. Treat as stale rather than blocking forever.
-            held = {}
-        if not _lock_is_stale(held):
+    status = _create_lock_file(lock_path, payload)
+    for _attempt in range(3):
+        if status != "exists":
+            break
+        exists, held, held_mtime = _read_lock_info(lock_path)
+        if not exists:
+            status = _create_lock_file(lock_path, payload)
+            continue
+        if not _lock_is_stale(held, lock_mtime=held_mtime):
             raise StateDirLocked(benchmark_id, held)
         logger.debug("Reclaiming stale benchmark state lock at %s (%s)", lock_path, held)
-        try:
-            lock_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        if not _acquire():
-            # Lost the reclaim race to another run that was also waiting.
-            try:
-                held = json.loads(lock_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                held = {}
-            raise StateDirLocked(benchmark_id, held)
+        status = _reclaim_stale_lock(
+            benchmark_id,
+            lock_path=lock_path,
+            guard_path=guard_path,
+            payload=payload,
+            pid=pid,
+            host=host,
+            identity=identity,
+        )
+        break
+    else:
+        exists, held, _mtime = _read_lock_info(lock_path)
+        raise StateDirLocked(benchmark_id, held if exists else {})
 
+    created_lock = status == "created"
+    stop_event = threading.Event()
+
+    def _heartbeat_loop() -> None:
+        while not stop_event.wait(LOCK_HEARTBEAT_INTERVAL_SECONDS):
+            if not _heartbeat_lock(lock_path, token=token, pid=pid, host=host):
+                break
+
+    heartbeat_thread: threading.Thread | None = None
     try:
+        if created_lock:
+            heartbeat_thread = threading.Thread(
+                target=_heartbeat_loop,
+                name="sparkrun-benchmark-lock-%s" % benchmark_id,
+                daemon=True,
+            )
+            heartbeat_thread.start()
         yield lock_path
     finally:
+        stop_event.set()
+        if heartbeat_thread is not None:
+            heartbeat_thread.join(timeout=5.0)
         # Release only our own lock: a run whose directory was rmtree'd and
         # recreated by someone else must not delete the new owner's lock.
-        try:
-            current = json.loads(lock_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            current = None
-        if current is None or (current.get("pid") == os.getpid() and current.get("host") == lock_hostname()):
-            try:
-                lock_path.unlink(missing_ok=True)
-            except OSError:
-                logger.debug("Could not remove benchmark state lock at %s", lock_path, exc_info=True)
+        _release_lock_file(lock_path, token=token, pid=pid, host=host)
 
 
 def recorded_benchmark_hosts(benchmark_id: str, cache_dir: str | None = None) -> list[str] | None:

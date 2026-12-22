@@ -879,11 +879,17 @@ def _execute_benchmark(
     try:
         lock_stack.enter_context(hold_state_dir(benchmark_id, cache_dir))
     except StateDirLocked as e:
+        holder = ["pid %s on %s" % (e.info.get("pid", "?"), e.info.get("host") or "?")]
+        if e.info.get("boot_id"):
+            holder.append("boot %s" % e.info["boot_id"])
+        if e.info.get("pid_starttime") is not None:
+            holder.append("pid start %s" % e.info["pid_starttime"])
         raise BenchmarkFailed(
-            "another benchmark run (pid %s on %s) is using state directory %s.\n"
+            "another benchmark run (%s) is using state directory %s.\n"
             "Runs of the same recipe against the same hosts cannot proceed concurrently — "
-            "their per-task results would overwrite each other. Wait for it to finish, or "
-            "target different hosts." % (e.info.get("pid", "?"), e.info.get("host") or "?", state_dir_str),
+            "their per-task results would overwrite each other. --fresh does not override a "
+            "live run; a lock left by a dead process, a rebooted host, or a reused PID is "
+            "reclaimed automatically. Wait for the live holder to finish, or target different hosts." % (", ".join(holder), state_dir_str),
             exit_code=1,
         ) from e
 

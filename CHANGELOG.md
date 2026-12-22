@@ -124,6 +124,13 @@ first tagged release containing them, regardless of their original commit date.
   Foreground exec and cleanup use the original container IDs, preserving
   same-name replacements, and cleanup reacquires host coordination. Foreground
   completion skips stale occupancy pruning and post-exit metadata rewrites.
+- Benchmark state locks now record the holder's boot ID, PID start time, command-line
+  digest, and a token, with a 30-second heartbeat. A same-host lock left by a dead
+  process or a rebooted/reused PID is reclaimed immediately; a foreign-host lock is
+  reclaimed after its heartbeat is stale for 15 minutes; legacy locks keep the 72-hour
+  ceiling. Reclaim is serialized so concurrent runs cannot both take the lock, release
+  is token-checked, and a live holder's error names its host, PID, boot ID, and process
+  start identity while noting that `--fresh` does not override a live run.
 - Two launches with a low `--gpu-mem` (e.g. 0.3) can share one GPU again under the
   occupancy schedulers (#335). Every launch asked for, and recorded, an exclusive GPU,
   so the second was refused with "exclusive ownership prevents sharing". A launch now
