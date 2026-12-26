@@ -955,3 +955,22 @@ def test_forget_model_cache_claims_keeps_the_rest_of_the_record(tmp_path: Path, 
     assert meta["model_cache_claims"] == [second] and meta["hosts"] == ["host-b"]
     forget_model_cache_claims(cluster_id, [second], cache_dir=str(tmp_path))
     assert "model_cache_claims" not in load_job_metadata(cluster_id, cache_dir=str(tmp_path))
+
+
+@pytest.mark.parametrize("requested_port", [None, 9001])
+def test_resolved_serving_port_is_endpoint_evidence_not_an_export_override(tmp_path, requested_port):
+    from sparkrun.core.recipe import Recipe
+
+    recipe = Recipe.from_dict({"model": "org/model", "runtime": "vllm", "container": "test:latest"})
+    overrides = {"max_num_seqs": 4}
+    if requested_port is not None:
+        overrides["port"] = requested_port
+    cluster_id = derive_cluster_id(recipe, ["head"], overrides=overrides)
+    intent = generate_intent_id(recipe, overrides=overrides)
+    save_job_metadata(cluster_id, recipe, ["head"], overrides=overrides, serving_port=9200, cache_dir=str(tmp_path))
+    metadata = load_job_metadata(cluster_id, cache_dir=str(tmp_path))
+    assert metadata["port"] == 9200
+    assert metadata["overrides"] == overrides
+    assert metadata["recipe_state"]["defaults"] == recipe.defaults
+    assert metadata["intent_id"] == intent
+    assert generate_intent_id(recipe, overrides=metadata["overrides"]) == intent

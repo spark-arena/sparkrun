@@ -19,6 +19,8 @@ rates require repeated reads on one target; the first reading contains only
 counters and gauges. `open_runtime_metrics_target` accepts a workload ID or a
 recipe, plus the cluster/host/override targeting arguments used by the log API.
 It uses recorded placement and executor settings, including the serving port.
+Launches record the actual resolved port, including an implicit default or an
+automatically assigned port, separately from the requested recipe overrides.
 An unknown port is unsupported; collection does not guess port 8000. Recorded
 placement/endpoint changes end the target with `metrics_target_changed`; reopen
 it to resolve the replacement.

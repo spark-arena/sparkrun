@@ -555,6 +555,7 @@ def save_job_metadata(
     runtime: "RuntimePlugin | None" = None,
     backends: "dict[str, BackendBundle] | None" = None,
     *,
+    serving_port: int | None = None,
     recipe_fingerprint: str | None = None,
     owner: str | None = None,
     cluster_name: str | None = None,
@@ -573,6 +574,9 @@ def save_job_metadata(
     prefix.
 
     Args:
+        serving_port: Actual resolved serving port, including an implicit default
+            or an automatically assigned port. Recorded as endpoint evidence,
+            separately from the caller's requested overrides.
         executor: Resolved executor, including its effective connection settings.
             When supplied, takes precedence over recipe executor settings.
         executor_overrides: The caller's own executor layer (CLI ``-o`` executor
@@ -707,9 +711,10 @@ def save_job_metadata(
         val = _resolve_override(long_key, overrides, recipe.defaults)
         if val is not None:
             meta[long_key] = int(val)
-    # Persist port for proxy discovery
-    port = None
-    if overrides:
+    # Persist the factual endpoint even when the recipe omitted its port. Keep
+    # it separate from portable overrides and declarative workload identity.
+    port = serving_port
+    if port is None and overrides:
         port = overrides.get("port")
     if port is None and recipe.defaults:
         port = recipe.defaults.get("port")

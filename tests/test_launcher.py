@@ -652,7 +652,8 @@ def test_execution_strategy_prepares_capsules_and_skips_model_before_activation(
 
 
 @pytest.mark.usefixtures("no_page_cache_clear")
-def test_execution_strategy_records_the_same_job_identity_as_a_normal_launch(monkeypatch, tmp_path):
+@pytest.mark.parametrize("serve_defaults", [{}, {"port": 9100}])
+def test_execution_strategy_records_the_same_job_identity_as_a_normal_launch(monkeypatch, tmp_path, serve_defaults):
     """The strategy path writes job metadata itself, so it must write all of it.
 
     ``save_job_metadata`` rewrites the file wholesale, so a field this call site
@@ -705,7 +706,7 @@ def test_execution_strategy_records_the_same_job_identity_as_a_normal_launch(mon
         builder_config = {}
         mods = []
         source_registry = None
-        defaults = {"port": 8000}
+        defaults = serve_defaults
         is_url_sourced = False
         cluster_config = None
         qualified_name = "stub-recipe"
@@ -747,6 +748,8 @@ def test_execution_strategy_records_the_same_job_identity_as_a_normal_launch(mon
     assert activation_write["owner"] == "supervisor"
     assert activation_write["cluster_name"] == "prod"
     assert activation_write["ssh_user"] == "dgxuser"
+    assert activation_write["serving_port"] == serve_defaults.get("port", 8000)
+    assert "port" not in activation_write["overrides"]
 
 
 # ---------------------------------------------------------------------------
@@ -1335,6 +1338,27 @@ def _stub_launch_inference(monkeypatch, tmp_path, *, recipe_attrs=None, registry
     kwargs.update(launch_kwargs)
     launch_inference(recipe=recipe, runtime=_StubRuntime(), host_list=["nv-host"], **kwargs)
     return save_kwargs
+
+
+@pytest.mark.usefixtures("remote_cache_paths")
+@pytest.mark.parametrize(
+    "defaults,overrides,auto_port,expected",
+    [
+        ({}, {"max_num_seqs": 4}, False, 8000),
+        ({"port": 9001}, {"max_num_seqs": 4}, False, 9001),
+        ({"port": 9001}, {"port": 9100}, False, 9100),
+        ({}, {"max_num_seqs": 4}, True, 9200),
+    ],
+)
+def test_launch_records_resolved_port_for_metrics_even_when_recipe_omits_it(
+    monkeypatch, tmp_path, defaults, overrides, auto_port, expected
+):
+    monkeypatch.setattr("sparkrun.orchestration.primitives.find_available_port", lambda *a, **kw: 9200)
+    requested = dict(overrides)
+    writes = _stub_launch_inference(monkeypatch, tmp_path, recipe_attrs={"defaults": defaults}, overrides=overrides, auto_port=auto_port)
+    assert writes and all(row["serving_port"] == expected for row in writes)
+    if not auto_port:
+        assert overrides == requested, "recording the effective endpoint must not change requested launch overrides"
 
 
 @pytest.mark.usefixtures("remote_cache_paths")

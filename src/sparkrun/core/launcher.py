@@ -1977,6 +1977,7 @@ def launch_inference(
                 recipe,
                 host_list,
                 overrides=overrides,
+                serving_port=serve_port,
                 cache_dir=metadata_cache_dir,
                 ib_ip_map=ib_ip_map,
                 mgmt_ip_map=mgmt_ip_map,
