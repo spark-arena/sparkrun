@@ -46,17 +46,17 @@ _RAY_BACKEND_RE = re.compile(r"--distributed-executor-backend\s+ray\b")
 _KV_CACHE_DTYPE_FLAGS = ("--kv-cache-dtype", "--kvcache-dtype", "--kv-dtype")
 # The name a workload is *served under*, spelled differently per runtime:
 # vllm / sglang / modular-max use --served-model-name, atlas --model-name,
-# llama.cpp --alias.  (llama.cpp's short "-a" is deliberately excluded: a bare
-# short flag is too easy to collide with another tool's option.)  Captured so a
-# recipe that sets the name only inside the free-form command: template is still
-# visible to the benchmark, the proxy and the container labels — see
-# :func:`extract_served_model_name_from_command`.
+# llama.cpp --alias, infernix --model-id.  (llama.cpp's short "-a" is
+# deliberately excluded: a bare short flag is too easy to collide with another
+# tool's option.)  Captured so a recipe that sets the name only inside the
+# free-form command: template is still visible to the benchmark, the proxy and
+# the container labels — see :func:`extract_served_model_name_from_command`.
 _SERVED_MODEL_NAME_FLAGS = ("--served-model-name", "--model-name", "--alias", "--model-id")
 _CMD_VLLM_RE = re.compile(r"^vllm\s+serve\b")
 _CMD_SGLANG_RE = re.compile(r"^(?:sglang\s+serve|python3?\s+-m\s+sglang\.launch_server)\b")
 _CMD_LLAMA_CPP_RE = re.compile(r"^llama-server\b")
 _CMD_TRTLLM_RE = re.compile(r"^(?:trtllm-serve|mpirun\b.*trtllm)")
-_CMD_INFERNIX_RE = re.compile(r"^(?:(?:\S+/)?infernix-serve)\b")
+_CMD_INFERNIX_RE = re.compile(r"^(?:exec\s+)?(?:\S+/)?infernix-serve\b")
 
 #: Images sparkrun's own project publishes.  Not a build signal — plenty of
 #: first-party images have nothing to do with eugr — but it *is* the line

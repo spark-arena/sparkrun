@@ -12,12 +12,14 @@ import pytest
 
 from sparkrun.core.hardware import AcceleratorSpec, HostHardware
 from sparkrun.core.launcher import report_unmapped_config_keys
+from sparkrun.core.prometheus_text import parse_prometheus_text
 from sparkrun.core.readiness import (
     ANTHROPIC_MESSAGES_STREAM,
     OPENAI_CHAT_STREAM,
     OPENAI_RESPONSES_STREAM,
 )
 from sparkrun.core.recipe import Recipe, extract_served_model_name_from_command, resolve_runtime
+from sparkrun.core.runtime_metrics import RuntimeMetricsContext, WellKnownMetrics as M
 from sparkrun.models.runtime import validate_runtime_command
 from sparkrun.runtimes.infernix import InfernixRuntime
 
@@ -168,6 +170,33 @@ def test_infernix_command_template_and_skip_keys():
     assert "--model-id" not in stripped
     assert "--expert-a4-activations" not in stripped
 
+    # Template without explicit served_model_name defaults --model-id to recipe.model.
+    default_id_recipe = _recipe(
+        model="GameAsset-dev/Qwen4-35B-A3B",
+        command="infernix-serve /models/qwen4.infernix --port 8000",
+    )
+    default_cmd = rt.generate_command(default_id_recipe, {}, is_cluster=False)
+    assert "--model-id GameAsset-dev/Qwen4-35B-A3B" in default_cmd
+
+    # Template with inline --model-id keeps its inline value.
+    inline_id_recipe = _recipe(
+        model="GameAsset-dev/Qwen4-35B-A3B",
+        command="infernix-serve /models/qwen4.infernix --model-id inline-alias --port 8000",
+    )
+    inline_cmd = rt.generate_command(inline_id_recipe, {}, is_cluster=False)
+    assert inline_cmd.count("--model-id") == 1
+    assert "--model-id inline-alias" in inline_cmd
+
+
+def test_infernix_defaults_model_id_to_recipe_model():
+    rt = InfernixRuntime()
+    recipe = _recipe(model="/models/qwen4.infernix", defaults={"port": 8000})
+    tokens = shlex.split(rt.generate_command(recipe, {}, is_cluster=False))
+    assert tokens[tokens.index("--model-id") + 1] == "/models/qwen4.infernix"
+
+    skipped = shlex.split(rt.generate_command(recipe, {}, is_cluster=False, skip_keys={"served_model_name"}))
+    assert "--model-id" not in skipped
+
 
 def test_infernix_command_binary_override():
     rt = InfernixRuntime()
@@ -235,9 +264,42 @@ def test_infernix_hf_resolver_finds_model_ngram_and_draft(tmp_path):
     proc = subprocess.run(shlex.split(cmd), capture_output=True, text=True, env=env, check=True)
     argv = proc.stdout.splitlines()
     assert argv[0] == str(main_file)
+    assert "--model-id" in argv and argv[argv.index("--model-id") + 1] == "GameAsset-dev/Qwen4-35B-A3B-NVFP4-QAT"
     assert "--ngram-volume" in argv and argv[argv.index("--ngram-volume") + 1] == str(ngram_file)
     assert "--draft-model" in argv and argv[argv.index("--draft-model") + 1] == str(draft_file)
     assert "--kv-dtype" in argv and argv[argv.index("--kv-dtype") + 1] == "fp8"
+
+
+def test_infernix_hf_resolver_picks_largest_artifact_across_symlinks_and_spaces(tmp_path):
+    """When model_file is unset, pick the largest .infernix file (e.g. main over draft)."""
+    blobs = tmp_path / "blobs"
+    blobs.mkdir()
+    small_blob = blobs / "small_draft"
+    small_blob.write_bytes(b"D" * 128)
+    big_blob = blobs / "big_main"
+    big_blob.write_bytes(b"M" * 4096)
+
+    snap = tmp_path / "snap with spaces"
+    snap.mkdir()
+    # Alphabetically earlier smaller artifact (simulates a co-located DFlash2 draft).
+    (snap / "A-DFlash2.infernix").symlink_to(small_blob)
+    main_link = snap / "Z-Qwen4 Main.infernix"
+    main_link.symlink_to(big_blob)
+
+    fake_bin = tmp_path / "fake-infernix-serve"
+    fake_bin.write_text('#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done\n')
+    fake_bin.chmod(0o755)
+
+    rt = InfernixRuntime()
+    recipe = _recipe(
+        model="org/combined-repo",
+        defaults={"command_binary": str(fake_bin), "port": 8000},
+    )
+    cmd = rt.generate_command(recipe, {"_prepared_model_path": str(snap)}, is_cluster=False)
+    proc = subprocess.run(shlex.split(cmd), capture_output=True, text=True, check=True)
+    argv = proc.stdout.splitlines()
+    assert argv[0] == str(main_link)
+    assert argv[argv.index("--model-id") + 1] == "org/combined-repo"
 
 
 def test_infernix_hf_resolver_honors_model_file_and_ngram_disable(tmp_path):
@@ -359,6 +421,9 @@ def test_infernix_command_hint_and_served_name_extraction():
     abs_raw = {"name": "hint2", "model": "org/m", "command": "/usr/local/bin/infernix-serve /m.infernix --port 8000"}
     assert resolve_runtime(abs_raw) == "infernix"
 
+    exec_raw = {"name": "hint3", "model": "org/m", "command": "exec /opt/infernix/bin/infernix-serve /m.infernix --port 8000"}
+    assert resolve_runtime(exec_raw) == "infernix"
+
 
 def test_infernix_known_config_keys_no_false_positives():
     rt = InfernixRuntime()
@@ -393,8 +458,32 @@ def test_infernix_known_config_keys_no_false_positives():
 
 def test_infernix_metrics_and_version_commands():
     rt = InfernixRuntime()
-    spec = rt.runtime_metrics_spec(None)
+    ctx = RuntimeMetricsContext("work", "infernix", ("localhost",), 8000, "serve", "test")
+    spec = rt.runtime_metrics_spec(ctx)
     assert spec is not None
+    assert spec.format == "prometheus"
+    assert spec.path == "/metrics"
+    assert {r.name for r in spec.ratios} == {"prefix_cache_hit_ratio"}
+
+    sample = parse_prometheus_text(
+        "# HELP infernix_requests_running Running requests\n"
+        "# TYPE infernix_requests_running gauge\n"
+        'infernix_requests_running{model="qwen4"} 2\n'
+        'infernix_requests_waiting{model="qwen4"} 1\n'
+        'infernix_prompt_tokens_total{model="qwen4"} 16384\n'
+        'infernix_prompt_tokens_cached_total{model="qwen4"} 12288\n'
+        'infernix_generation_tokens_total{model="qwen4"} 512\n'
+        'vllm:request_success_total{model="qwen4",finished_reason="stop"} 7\n'
+    )
+    decoded = {m.name: m for m in spec.decode(sample)}
+    assert decoded[M.ACTIVE_REQUESTS].value == 2.0
+    assert decoded[M.PENDING_REQUESTS].value == 1.0
+    assert decoded[M.PREFILL_TOKENS_TOTAL].value == 16384
+    assert decoded[M.GENERATED_TOKENS_TOTAL].value == 512
+    assert decoded[M.REQUESTS_COMPLETED_TOTAL].value == 7
+    assert decoded[M.PREFIX_CACHE_HITS_TOTAL].value == 12288
+    assert decoded[M.PREFIX_CACHE_QUERIES_TOTAL].value == 16384
+
     cmds = rt.version_commands()
     assert "infernix" in cmds
     vocab = rt.log_vocabulary()

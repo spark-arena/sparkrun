@@ -70,6 +70,7 @@ model with its own key:
 | `sglang`                         | `speculative_draft_model_path`   | `speculative_draft_model_revision`    |
 | `vllm-ray`, `vllm-distributed`   | `speculative_config` → `model`   | `speculative_config` → `revision`     |
 | `atlas`                          | `draft_model`                    | `draft_model_revision`                |
+| `infernix`                       | `draft_model`                    | `draft_model_revision`                |
 
 The same rule applies to a hand-written `distribution_config`: each entry's `revision` is authoritative, and an entry
 without one is fetched unpinned.
@@ -774,6 +775,7 @@ When `runtime` is empty or `"vllm"`:
 | Command starts with `sglang serve` / `python -m sglang.launch_server` | `sglang`           |
 | Command starts with `llama-server`                                    | `llama-cpp`        |
 | Command starts with `trtllm-serve` / `mpirun...trtllm`                | `trtllm`           |
+| Command starts with `infernix-serve`                                  | `infernix`         |
 
 Builder inference is a **separate** step and does not pick a runtime: `recipe_version: "1"`, `build_args`, or a
 `ghcr.io/spark-arena/dgx-vllm-eugr-nightly*` `container:` set `builder: eugr` when `builder:` is not declared, and the
@@ -799,23 +801,24 @@ Explicit `runtime` always wins. Command-hint detection only fires when `runtime`
 | `eugr-vllm`        | Ray (inherits vllm-ray)                             | eugr container builds + Ray cluster            |
 | `atlas`            | Native (`--rank`, `--world-size`, `--master-addr`)  | Atlas Spark (azeezish/atlas-gb10) — pure-Rust LLM inference; each rank runs `atlas serve`, rank 0 only HTTP |
 | `modular-max`      | None — single-node only                             | Modular MAX (`max serve`); tensor parallelism uses local GPUs via `--devices` (never multi-node) |
+| `infernix`         | Native replicas (`--dp N`, no rendezvous)           | Infernix (`infernix-serve`); one GPU per process, optional DP replicas across hosts ([docs/INFERNIX.md](docs/INFERNIX.md)) |
 
 ### Common Defaults Keys
 
-| Key                      | vLLM                       | SGLang                  | llama.cpp            | TRT-LLM               | Atlas                 | Description                       |
-|--------------------------|----------------------------|-------------------------|----------------------|-----------------------|-----------------------|-----------------------------------|
-| `port`                   | `--port`                   | `--port`                | `--port`             | `--port`              | `--port`              | Serve port                        |
-| `host`                   | `--host`                   | `--host`                | `--host`             | `--host`              | `--host`              | Bind address                      |
-| `tensor_parallel`        | `-tp`                      | `--tp-size`             | `--split-mode row`   | `--tp_size`           | `--tp-size`           | TP degree (= node count on Spark) |
-| `pipeline_parallel`      | `-pp`                      | `--pp-size`             | `--split-mode layer` | `--pp_size`           | —                     | PP degree                         |
-| `ep_size`                | —                          | `--ep-size`             | —                    | —                     | `--ep-size`           | Expert-parallel degree            |
-| `gpu_memory_utilization` | `--gpu-memory-utilization` | `--mem-fraction-static` | —                    | —                     | `--gpu-memory-utilization` | GPU memory fraction          |
-| `max_model_len`          | `--max-model-len`          | `--context-length`      | `--ctx-size`         | `--max_seq_len`       | `--max-seq-len`       | Max sequence length               |
-| `served_model_name`      | `--served-model-name`      | `--served-model-name`   | `--alias`            | —                     | `--model-name`        | Model name in API                 |
-| `dtype`                  | `--dtype`                  | `--dtype`               | —                    | —                     | (auto)                | Model dtype                       |
-| `quantization`           | `--quantization`           | `--quantization`        | —                    | —                     | (auto)                | Quantization method               |
-| `trust_remote_code`      | `--trust-remote-code`      | `--trust-remote-code`   | —                    | `--trust_remote_code` | (no-op)               | Allow remote code                 |
-| `kv_cache_dtype`         | `--kv-cache-dtype`         | `--kv-cache-dtype`      | —                    | via extra config      | `--kv-cache-dtype`    | KV cache dtype                    |
+| Key                      | vLLM                       | SGLang                  | llama.cpp            | TRT-LLM               | Atlas                 | Infernix        | Description                       |
+|--------------------------|----------------------------|-------------------------|----------------------|-----------------------|-----------------------|-----------------|-----------------------------------|
+| `port`                   | `--port`                   | `--port`                | `--port`             | `--port`              | `--port`              | `--port`        | Serve port                        |
+| `host`                   | `--host`                   | `--host`                | `--host`             | `--host`              | `--host`              | `--host`        | Bind address                      |
+| `tensor_parallel`        | `-tp`                      | `--tp-size`             | `--split-mode row`   | `--tp_size`           | `--tp-size`           | —               | TP degree (= node count on Spark) |
+| `pipeline_parallel`      | `-pp`                      | `--pp-size`             | `--split-mode layer` | `--pp_size`           | —                     | —               | PP degree                         |
+| `ep_size`                | —                          | `--ep-size`             | —                    | —                     | `--ep-size`           | —               | Expert-parallel degree            |
+| `gpu_memory_utilization` | `--gpu-memory-utilization` | `--mem-fraction-static` | —                    | —                     | `--gpu-memory-utilization` | —               | GPU memory fraction          |
+| `max_model_len`          | `--max-model-len`          | `--context-length`      | `--ctx-size`         | `--max_seq_len`       | `--max-seq-len`       | `--max-context` | Max sequence length               |
+| `served_model_name`      | `--served-model-name`      | `--served-model-name`   | `--alias`            | —                     | `--model-name`        | `--model-id`    | Model name in API                 |
+| `dtype`                  | `--dtype`                  | `--dtype`               | —                    | —                     | (auto)                | —               | Model dtype                       |
+| `quantization`           | `--quantization`           | `--quantization`        | —                    | —                     | (auto)                | —               | Quantization method               |
+| `trust_remote_code`      | `--trust-remote-code`      | `--trust-remote-code`   | —                    | `--trust_remote_code` | (no-op)               | —               | Allow remote code                 |
+| `kv_cache_dtype`         | `--kv-cache-dtype`         | `--kv-cache-dtype`      | —                    | via extra config      | `--kv-cache-dtype`    | `--kv-dtype`    | KV cache dtype                    |
 
 Any key can appear in `defaults` — there is no fixed schema. Runtime-specific keys (e.g. `tool_call_parser`, `ctx_size`,
 `n_gpu_layers`, `reasoning_parser`) are passed through to command template substitution.

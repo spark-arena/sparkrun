@@ -15,7 +15,8 @@ The `infernix` runtime launches `infernix-serve` containers for both upstream In
 
 - **Direct file paths**: If `model:` points directly to a `.infernix` file (e.g. `/models/model.infernix`), `infernix-serve` is invoked directly with no wrapper.
 - **Hugging Face repos**: If `model:` is a Hugging Face repo ID (e.g. `eugene-kamenev/Qwen4-35B-A3B-NVFP4-FastQ-RHT16-Infernix`), `sparkrun` stages the snapshot into the mounted HF cache and resolves the `.infernix` file at launch:
-  - Set `model_file:` if a repo contains multiple `.infernix` artifacts.
+  - When `model_file:` is omitted, the largest `.infernix` file in the snapshot is selected automatically; set `model_file:` to pin a specific artifact.
+  - `--model-id` defaults to the recipe's model name when `served_model_name` / `model_id` is unset so readiness probes, proxies, and benchmarks match the served model ID.
   - A sibling `*.infernix.ngram` file is picked up automatically unless `ngram_volume: false` (or an explicit path is set).
   - If `draft_model:` is a Hugging Face repo ID (e.g. a DFlash2 drafter), `prepare()` pre-syncs it alongside the primary model and resolves its `.infernix` file into `--draft-model`.
 

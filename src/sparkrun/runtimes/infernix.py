@@ -278,7 +278,14 @@ _RESOLVE_AND_EXEC_SCRIPT = (
     '    if [ -n "$f" ]; then printf "%s" "$f"; return 0; fi; '
     "    return 1; "
     "  fi; "
-    '  f=$(find -L "$root" -type f -name "*$ext" | sort | head -n 1); '
+    '  f=$(find -L "$root" -type f -name "*$ext" | sort | { '
+    '    best=""; best_sz=-1; '
+    "    while IFS= read -r p; do "
+    '      sz=$(stat -L -c %s "$p" 2>/dev/null || stat -L -f %z "$p" 2>/dev/null || echo 0); '
+    '      if [ "$sz" -gt "$best_sz" ]; then best="$p"; best_sz="$sz"; fi; '
+    "    done; "
+    '    printf "%s" "$best"; '
+    "  }); "
     '  if [ -n "$f" ]; then printf "%s" "$f"; return 0; fi; '
     "  return 1; "
     "}; "
@@ -419,6 +426,7 @@ class InfernixRuntime(RuntimePlugin):
                 S(M.PREFIX_CACHE_HITS_TOTAL, "tokens", "counter", ("infernix_prompt_tokens_cached_total", "vllm:prefix_cache_hits_total")),
                 S(M.PREFIX_CACHE_QUERIES_TOTAL, "tokens", "counter", ("infernix_prompt_tokens_total", "vllm:prefix_cache_queries_total")),
             ),
+            ratios=(M.PREFIX_CACHE_HIT_RATIO,),
         )
 
     def version_commands(self) -> dict[str, str]:
@@ -518,10 +526,36 @@ class InfernixRuntime(RuntimePlugin):
                     args.extend([flag, text])
         return args
 
+    def _augment_infernix_served_model_name(
+        self,
+        command: str,
+        recipe: "Recipe",
+        config,
+        skip_keys: set[str] | frozenset[str] = frozenset(),
+    ) -> str:
+        """Keep Infernix's public model ID aligned with sparkrun's served model name.
+
+        Without ``--model-id``, ``infernix-serve`` advertises the ``.infernix``
+        filename stem rather than the recipe's model ID, which causes readiness
+        probes, proxy routing, and benchmarks to query a name the server does
+        not serve.  An explicit ``served_model_name`` / ``model_id`` (or an
+        inline ``--model-id`` in a ``command:`` template) always wins; otherwise
+        fall back to :attr:`Recipe.effective_served_model_name`.
+        """
+        if "served_model_name" in skip_keys:
+            return command
+        value = config.get("served_model_name")
+        if value is None:
+            value = recipe.effective_served_model_name
+        if not value:
+            return command
+        return self.reconcile_flag_in_command(command, "--model-id", value, override=False)
+
     def _build_option_argv(
         self,
         config,
         *,
+        recipe: "Recipe",
         skip_keys: set[str] | frozenset[str] = frozenset(),
         omit_ngram_and_draft: bool = False,
     ) -> list[str]:
@@ -533,6 +567,10 @@ class InfernixRuntime(RuntimePlugin):
             argv.extend(["--host", str(host)])
         if "port" not in skip_keys:
             argv.extend(["--port", str(port)])
+        if "served_model_name" not in skip_keys and config.get("served_model_name") is None:
+            default_model_id = recipe.effective_served_model_name
+            if default_model_id:
+                argv.extend(["--model-id", default_model_id])
 
         skip = set(skip_keys) | {"host", "port"} | _INFERNIX_REPEATABLE_FLAGS
         if omit_ngram_and_draft:
@@ -590,10 +628,10 @@ class InfernixRuntime(RuntimePlugin):
 
         if not needs_resolver:
             argv = ([binary] if binary else []) + [model_spec]
-            argv.extend(self._build_option_argv(config, skip_keys=skip_keys, omit_ngram_and_draft=False))
+            argv.extend(self._build_option_argv(config, recipe=recipe, skip_keys=skip_keys, omit_ngram_and_draft=False))
             return shlex.join(argv)
 
-        option_argv = self._build_option_argv(config, skip_keys=skip_keys, omit_ngram_and_draft=True)
+        option_argv = self._build_option_argv(config, recipe=recipe, skip_keys=skip_keys, omit_ngram_and_draft=True)
         argv = [
             "sh",
             "-ec",
@@ -625,10 +663,10 @@ class InfernixRuntime(RuntimePlugin):
 
         rendered = recipe.render_command(config)
         if rendered:
-            rendered = self._augment_served_model_name(
+            rendered = self._augment_infernix_served_model_name(
                 rendered,
+                recipe,
                 config,
-                "--model-id",
                 skip_keys,
             )
             if skip_keys:
