@@ -28,6 +28,7 @@ _DGX_SPARK_DEFAULTS: dict[str, str | None] = {
     "trtllm": "nvcr.io/nvidia/tensorrt-llm/release:latest",
     "modular-max": "modular/max-nvidia-full:latest",
     "atlas": "azeezish/atlas-gb10:latest",
+    "infernix": "ghcr.io/studie-tech/gameasset-infer:latest",
     "tokenary": "scitrera/tokenary:latest",
 }
 

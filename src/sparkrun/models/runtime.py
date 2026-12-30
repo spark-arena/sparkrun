@@ -80,6 +80,13 @@ def bind_runtime_models(recipe, overrides: dict, runtime, hosts, executors, volu
             if prepared:
                 values["revision"] = prepared.manifest.revision
                 overrides["speculative_config"] = json.dumps(values)
+    elif runtime.get_family() == "infernix":
+        draft = config.get("draft_model")
+        prepared = draft_binding(str(draft)) if draft else None
+        if prepared:
+            overrides["_prepared_draft_model_path"] = workload_model_path(
+                prepared.model_path, _mounts(volumes, executors[hosts[0]]), executors[hosts[0]].executor_name
+            )
 
 
 def validate_runtime_command(recipe, overrides, runtime, command: str) -> None:
