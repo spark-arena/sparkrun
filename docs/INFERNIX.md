@@ -42,7 +42,7 @@ defaults:
     - qsa-blk8-pool
     - fp16-gdn-state
   spec: dflash2
-  draft_model: eugene-kamenev/Qwen4-35B-A3B-Dflash2-IncoAI-Infernix
+  draft_model: agostino-code/Qwen4-35B-A3B-DFlash2-IncoAI-Infernix
   draft_tokens: auto
   ngram_residency: ram
   ngram_draft_tokens: 63
