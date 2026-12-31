@@ -43,19 +43,20 @@ _RAY_BACKEND_RE = re.compile(r"--distributed-executor-backend\s+ray\b")
 # --kv-cache-dtype (vllm/sglang/atlas: --kv-cache-dtype) or tokenary (--kvcache-dtype),
 # space- or =-separated. Captured so a recipe that sets the flag only inside the
 # free-form command: template is still picked up by the VRAM estimator (issue #248).
-_KV_CACHE_DTYPE_FLAGS = ("--kv-cache-dtype", "--kvcache-dtype")
+_KV_CACHE_DTYPE_FLAGS = ("--kv-cache-dtype", "--kvcache-dtype", "--kv-dtype")
 # The name a workload is *served under*, spelled differently per runtime:
 # vllm / sglang / modular-max use --served-model-name, atlas --model-name,
-# llama.cpp --alias.  (llama.cpp's short "-a" is deliberately excluded: a bare
-# short flag is too easy to collide with another tool's option.)  Captured so a
-# recipe that sets the name only inside the free-form command: template is still
-# visible to the benchmark, the proxy and the container labels — see
-# :func:`extract_served_model_name_from_command`.
-_SERVED_MODEL_NAME_FLAGS = ("--served-model-name", "--model-name", "--alias")
+# llama.cpp --alias, infernix --model-id.  (llama.cpp's short "-a" is
+# deliberately excluded: a bare short flag is too easy to collide with another
+# tool's option.)  Captured so a recipe that sets the name only inside the
+# free-form command: template is still visible to the benchmark, the proxy and
+# the container labels — see :func:`extract_served_model_name_from_command`.
+_SERVED_MODEL_NAME_FLAGS = ("--served-model-name", "--model-name", "--alias", "--model-id")
 _CMD_VLLM_RE = re.compile(r"^vllm\s+serve\b")
 _CMD_SGLANG_RE = re.compile(r"^(?:sglang\s+serve|python3?\s+-m\s+sglang\.launch_server)\b")
 _CMD_LLAMA_CPP_RE = re.compile(r"^llama-server\b")
 _CMD_TRTLLM_RE = re.compile(r"^(?:trtllm-serve|mpirun\b.*trtllm)")
+_CMD_INFERNIX_RE = re.compile(r"^(?:exec\s+)?(?:\S+/)?infernix-serve\b")
 
 #: Images sparkrun's own project publishes.  Not a build signal — plenty of
 #: first-party images have nothing to do with eugr — but it *is* the line
@@ -662,6 +663,8 @@ def _resolve_runtime_from_command_hint(recipe: Recipe) -> None:
         recipe.runtime = "llama-cpp"
     elif _CMD_TRTLLM_RE.match(cmd):
         recipe.runtime = "trtllm"
+    elif _CMD_INFERNIX_RE.match(cmd):
+        recipe.runtime = "infernix"
 
 
 def _collapse_brace_escapes(value: str) -> str:
@@ -838,6 +841,8 @@ def resolve_runtime(data: dict[str, Any], overrides: dict[str, Any] | None = Non
             return "llama-cpp"
         if _CMD_TRTLLM_RE.match(cmd):
             return "trtllm"
+        if _CMD_INFERNIX_RE.match(cmd):
+            return "infernix"
         # vllm serve or unrecognised → fall through to vllm variant resolution
 
     # v1 migration and eugr detection now only affect builder, not runtime.

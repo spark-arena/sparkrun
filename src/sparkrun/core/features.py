@@ -314,6 +314,7 @@ FEATURE_RUNTIME_LLAMA_CPP = _runtime_flag("llama_cpp", "llama.cpp runtime")
 FEATURE_RUNTIME_TRTLLM = _runtime_flag("trtllm", "TensorRT-LLM runtime")
 FEATURE_RUNTIME_ATLAS = _runtime_flag("atlas", "Atlas runtime")
 FEATURE_RUNTIME_MODULAR_MAX = _runtime_flag("modular_max", "Modular MAX runtime")
+FEATURE_RUNTIME_INFERNIX = _runtime_flag("infernix", "Infernix runtime")
 FEATURE_RUNTIME_TOKENARY = _runtime_flag("tokenary", "tokenary runtime (experimental; off by default)", default=False)
 
 # The experimental executors are off by default on every channel; users opt

@@ -491,6 +491,7 @@ class TestRuntimeGates:
             "runtime.trtllm": True,
             "runtime.atlas": True,
             "runtime.modular_max": True,
+            "runtime.infernix": True,
             "runtime.tokenary": False,
         }
         assert not any(FEATURE_FLAGS[name].channel_defaults for name in defaults)  # same on every channel
